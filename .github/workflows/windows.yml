@@ -83,6 +83,7 @@ jobs:
           version="${tag#v}"
           test "$(wc -l < checksums.txt)" -eq 3
           sha256sum --strict --check checksums.txt
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "NekoWatch $version" \
             --notes "Windows x64 · Setup 为安装版，Portable 为便携版，Source 为对应源码。首次使用请查看包内 Guide.html。升级前请备份 data 目录。安装包未做 Windows 代码签名。构建提交 $GITHUB_SHA" \

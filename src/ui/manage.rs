@@ -1088,23 +1088,13 @@ impl App {
             self.tray_options = previous;
             self.notify(format!("无法保存托盘设置 · {e}"), false);
         }
+        self.updater
+            .show(ui, c, &self.home, !self.busy && self.cfg == self.draft);
         c.card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             heading(ui, c, 1, "后台与文件");
-            row_label(
-                ui,
-                c,
-                "版本",
-                format!(
-                    "NekoWatch {}    ·    Rust / egui    ·    Windows x64",
-                    clash_node_watch::VERSION
-                ),
-            );
             row_label(ui, c, "控制范围", "节点选择  ·  OpenAI 保持原有设置");
             use clash_node_watch::startup::{self, State as Boot};
-            if self.capture && self.shot == 16 {
-                ui.scroll_to_cursor(Some(Align::Center));
-            }
             let startup_state = if self.capture && self.preview {
                 Ok(Boot::On)
             } else {

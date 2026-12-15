@@ -84,11 +84,15 @@ if ($p.ExitCode -ne 0) { throw '导入失败，请保留旧目录，检查配置
 <figure><img src="images/events.png" alt="图 11　美国 1 探测失败，后台确认已切换到美国 2。" loading="lazy"><figcaption>图 11　美国 1 探测失败，后台确认已切换到美国 2。</figcaption></figure></section>
 <section id="settings"><div class="eyebrow">07　/　系统设置</div><h2>设置登录启动和托盘外观</h2>
 <p>在「设置」中调整主题、缩放、图标和通知。在「后台与文件」勾选「登录 Windows 时启动后台」即可启用当前用户的登录启动，取消勾选即可关闭。下次登录只启动托盘。若页面提示有旧版快捷方式或其他版本，先核对原启动项，避免重复启动。</p>
-<figure><img src="images/settings.png" alt="图 12　「后台与文件」显示版本、登录启动、数据目录和日志入口。" loading="lazy"><figcaption>图 12　「后台与文件」显示版本、登录启动、数据目录和日志入口。</figcaption></figure>
+<figure><img src="images/settings.png" alt="图 12　软件更新和登录启动" loading="lazy"><figcaption>图 12　「软件更新」显示当前版本。下面可以管理登录启动并打开数据目录。预览模式下更新按钮不可用。</figcaption></figure>
 <p>右键托盘也能通过「文件与工具」访问日志、运行统计和数据目录。导出的 CSV 存放在 <code>data\exports</code>，分享前请检查其中的节点名和时间信息。</p></section>
 <section id="upgrade"><div class="eyebrow">08　/　维护</div><h2>保留配置和历史升级</h2>
+<h3>3.4.0 及以后使用在线更新</h3>
+<ol><li>打开「系统设置 → 软件更新」。私有阶段可选择使用系统安装的 Git for Windows 中已有的 Daaduo 登录，仅本次会话有效。不勾选时匿名检查。</li><li>点「检查更新」，发现更高稳定版后点「下载更新」。下载过程中继续监测，并核对 GitHub 发布文件的大小和 SHA-256。安装包未做 Windows 代码签名。</li><li>保存或放弃策略草稿，再点「安装并重启」。确认后会重新校验、关闭托盘和管理界面、备份原程序并升级。重新启动后请核对监测状态，临时暂停和锁定会重置。</li></ol>
+<p>更新依赖系统 Windows PowerShell。替换失败时会尝试恢复。若恢复未完成，请从 <code>updates/backup-*</code> 还原程序文件，或重新安装原版到同一目录。该备份不含个人数据，升级前请另行备份整个 <code>data</code>。</p>
+<h3>第一次从 3.3.0 升级，或需要手动安装</h3>
 <p>NodeWatch 3.3 安装版可直接覆盖升级，安装时沿用原目录。无需再次导入 3.2 数据。Windows 登录项仍保留旧版内部名称，避免重复启动。</p>
-<ol><li>退出管理端并从托盘退出后台，备份整个 <code>data</code> 文件夹。不要只复制数据库主文件。</li><li>安装版运行新安装包，选择同一安装目录。便携版仅替换 <code>app</code> 中的两个 EXE 和同级说明文件，保留原 <code>data</code> 与 <code>logs</code>。</li><li>重新启动后台，核对版本、策略、切换记录及登录启动选项。本版使用手动升级。</li></ol>
+<ol><li>退出管理端并从托盘退出后台，备份整个 <code>data</code> 文件夹。不要只复制数据库主文件。</li><li>安装版运行新安装包，选择同一安装目录。便携版仅替换 <code>app</code> 中的两个 EXE 和同级说明文件，保留原 <code>data</code> 与 <code>logs</code>。</li><li>重新启动后台，核对版本、策略、切换记录及登录启动选项。</li></ol>
 <h3>卸载</h3><p>安装版从 Windows「设置 → 应用 → 已安装的应用」卸载 NekoWatch。卸载会移除本次安装的程序、快捷方式和指向本安装的登录项，默认保留数据、日志与旧版备份。便携版请先在设置里关闭登录启动，再退出并移走程序文件。若要彻底清除数据，请先核对备份。</p></section>
 <section id="help"><div class="eyebrow">09　/　排查</div><h2>常见问题</h2>
 <details open><summary>检测不到订阅或节点</summary><p>检查 Clash Verge Rev 是否在同一 Windows 用户下运行，已选择订阅和规则模式。「节点选择」应为手动选择组，并包含至少两个实际节点。嵌套策略组、直连和拒绝规则不能作为监测节点。</p></details>

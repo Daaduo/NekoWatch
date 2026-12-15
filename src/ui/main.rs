@@ -8,6 +8,7 @@ mod style;
 #[cfg(test)]
 mod tests;
 mod titlebar;
+mod update;
 
 use clash_node_watch::{
     config::{self, Config, Mode},
@@ -166,6 +167,7 @@ fn main() {
 }
 
 struct App {
+    updater: update::Updater,
     logo: TextureHandle,
     home: Paths,
     wizard: Option<setup::Wizard>,
@@ -247,6 +249,7 @@ impl App {
             TextureOptions::LINEAR,
         );
         Self {
+            updater: update::Updater::new(&home, capture || preview),
             logo,
             tray_options: clash_node_watch::display::Preferences::load(&home.data),
             home,
@@ -849,6 +852,12 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.poll();
+        if self.wizard.is_none() {
+            self.updater.poll(
+                ctx,
+                !self.busy && self.cfg == self.draft && !self.close_draft && self.confirm.is_none(),
+            );
+        }
         self.preferences(ctx);
         if let Some(page) = titlebar::take_page()
             && !self.close_draft
@@ -919,7 +928,11 @@ impl App {
                     12.
                 };
                 self.header(ui);
-                ScrollArea::vertical()
+                let mut scroll = ScrollArea::vertical();
+                if self.capture && self.shot == 16 {
+                    scroll = scroll.vertical_scroll_offset(380.0);
+                }
+                scroll
                     .id_salt(("page", self.page))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
