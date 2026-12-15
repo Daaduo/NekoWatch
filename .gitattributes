@@ -1,0 +1,9 @@
+# The Windows working tree and source archives must contain the same text.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.pdf binary
+# SHA256SUMS.txt covers the original exports, including their line endings.
+assets/brand/** -text whitespace=cr-at-eol
+# The original, checksummed brand guide includes one final empty line.
+assets/brand/README.md whitespace=cr-at-eol,-blank-at-eof

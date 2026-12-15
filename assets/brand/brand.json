@@ -1,0 +1,371 @@
+{
+  "schemaVersion": 1,
+  "brand": "NekoWatch",
+  "symbol": "B2 侧耳 · 竖瞳",
+  "angleDegrees": -12,
+  "attention": "B · 警觉",
+  "app": {
+    "color": "#6854DE",
+    "svg": "NekoWatch.svg",
+    "png": {
+      "16": "app/NekoWatch-16.png",
+      "20": "app/NekoWatch-20.png",
+      "24": "app/NekoWatch-24.png",
+      "32": "app/NekoWatch-32.png",
+      "40": "app/NekoWatch-40.png",
+      "48": "app/NekoWatch-48.png",
+      "64": "app/NekoWatch-64.png",
+      "128": "app/NekoWatch-128.png",
+      "256": "app/NekoWatch-256.png",
+      "512": "app/NekoWatch-512.png",
+      "1024": "app/NekoWatch-1024.png"
+    },
+    "ico": "NekoWatch.ico",
+    "frames": [
+      16,
+      20,
+      24,
+      32,
+      40,
+      48,
+      64,
+      128,
+      256
+    ]
+  },
+  "traySizes": [
+    16,
+    20,
+    24,
+    32,
+    48
+  ],
+  "backgrounds": {
+    "light": "#F2F4F9",
+    "dark": "#171A28"
+  },
+  "tray": {
+    "Good": {
+      "label": "监测中",
+      "expression": "竖瞳",
+      "description": "当前节点达标，保持当前选择。",
+      "light": {
+        "color": "#008568",
+        "svg": "tray/light/good/good-light.svg",
+        "optical": {
+          "16": "tray/light/good/good-light-16.svg",
+          "20": "tray/light/good/good-light-20.svg"
+        },
+        "png": {
+          "16": "tray/light/good/good-light-16.png",
+          "20": "tray/light/good/good-light-20.png",
+          "24": "tray/light/good/good-light-24.png",
+          "32": "tray/light/good/good-light-32.png",
+          "48": "tray/light/good/good-light-48.png",
+          "128": "tray/light/good/good-light-128.png"
+        },
+        "ico": "tray/light/good/good-light.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      },
+      "dark": {
+        "color": "#44DFB3",
+        "svg": "tray/dark/good/good-dark.svg",
+        "optical": {
+          "16": "tray/dark/good/good-dark-16.svg",
+          "20": "tray/dark/good/good-dark-20.svg"
+        },
+        "png": {
+          "16": "tray/dark/good/good-dark-16.png",
+          "20": "tray/dark/good/good-dark-20.png",
+          "24": "tray/dark/good/good-dark-24.png",
+          "32": "tray/dark/good/good-dark-32.png",
+          "48": "tray/dark/good/good-dark-48.png",
+          "128": "tray/dark/good/good-dark-128.png"
+        },
+        "ico": "tray/dark/good/good-dark.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      }
+    },
+    "Attention": {
+      "label": "需关注",
+      "expression": "警觉圆眼",
+      "description": "延迟超限、探测失败、数据缺失或过期等提醒。",
+      "light": {
+        "color": "#B86200",
+        "svg": "tray/light/attention/attention-light.svg",
+        "optical": {
+          "16": "tray/light/attention/attention-light-16.svg",
+          "20": "tray/light/attention/attention-light-20.svg"
+        },
+        "png": {
+          "16": "tray/light/attention/attention-light-16.png",
+          "20": "tray/light/attention/attention-light-20.png",
+          "24": "tray/light/attention/attention-light-24.png",
+          "32": "tray/light/attention/attention-light-32.png",
+          "48": "tray/light/attention/attention-light-48.png",
+          "128": "tray/light/attention/attention-light-128.png"
+        },
+        "ico": "tray/light/attention/attention-light.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      },
+      "dark": {
+        "color": "#FFBA52",
+        "svg": "tray/dark/attention/attention-dark.svg",
+        "optical": {
+          "16": "tray/dark/attention/attention-dark-16.svg",
+          "20": "tray/dark/attention/attention-dark-20.svg"
+        },
+        "png": {
+          "16": "tray/dark/attention/attention-dark-16.png",
+          "20": "tray/dark/attention/attention-dark-20.png",
+          "24": "tray/dark/attention/attention-dark-24.png",
+          "32": "tray/dark/attention/attention-dark-32.png",
+          "48": "tray/dark/attention/attention-dark-48.png",
+          "128": "tray/dark/attention/attention-dark-128.png"
+        },
+        "ico": "tray/dark/attention/attention-dark.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      }
+    },
+    "Fault": {
+      "label": "检测异常",
+      "expression": "叉眼",
+      "description": "严重错误、全组异常或没有健康备选。",
+      "light": {
+        "color": "#D13550",
+        "svg": "tray/light/fault/fault-light.svg",
+        "optical": {
+          "16": "tray/light/fault/fault-light-16.svg",
+          "20": "tray/light/fault/fault-light-20.svg",
+          "24": "tray/light/fault/fault-light-24.svg"
+        },
+        "png": {
+          "16": "tray/light/fault/fault-light-16.png",
+          "20": "tray/light/fault/fault-light-20.png",
+          "24": "tray/light/fault/fault-light-24.png",
+          "32": "tray/light/fault/fault-light-32.png",
+          "48": "tray/light/fault/fault-light-48.png",
+          "128": "tray/light/fault/fault-light-128.png"
+        },
+        "ico": "tray/light/fault/fault-light.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      },
+      "dark": {
+        "color": "#FF7487",
+        "svg": "tray/dark/fault/fault-dark.svg",
+        "optical": {
+          "16": "tray/dark/fault/fault-dark-16.svg",
+          "20": "tray/dark/fault/fault-dark-20.svg",
+          "24": "tray/dark/fault/fault-dark-24.svg"
+        },
+        "png": {
+          "16": "tray/dark/fault/fault-dark-16.png",
+          "20": "tray/dark/fault/fault-dark-20.png",
+          "24": "tray/dark/fault/fault-dark-24.png",
+          "32": "tray/dark/fault/fault-dark-32.png",
+          "48": "tray/dark/fault/fault-dark-48.png",
+          "128": "tray/dark/fault/fault-dark-128.png"
+        },
+        "ico": "tray/dark/fault/fault-dark.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      }
+    },
+    "Paused": {
+      "label": "已暂停",
+      "expression": "闭眼",
+      "description": "定时检测已暂停，或已关闭自动监测。",
+      "light": {
+        "color": "#69758A",
+        "svg": "tray/light/paused/paused-light.svg",
+        "optical": {
+          "16": "tray/light/paused/paused-light-16.svg",
+          "20": "tray/light/paused/paused-light-20.svg"
+        },
+        "png": {
+          "16": "tray/light/paused/paused-light-16.png",
+          "20": "tray/light/paused/paused-light-20.png",
+          "24": "tray/light/paused/paused-light-24.png",
+          "32": "tray/light/paused/paused-light-32.png",
+          "48": "tray/light/paused/paused-light-48.png",
+          "128": "tray/light/paused/paused-light-128.png"
+        },
+        "ico": "tray/light/paused/paused-light.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      },
+      "dark": {
+        "color": "#B0BBCE",
+        "svg": "tray/dark/paused/paused-dark.svg",
+        "optical": {
+          "16": "tray/dark/paused/paused-dark-16.svg",
+          "20": "tray/dark/paused/paused-dark-20.svg"
+        },
+        "png": {
+          "16": "tray/dark/paused/paused-dark-16.png",
+          "20": "tray/dark/paused/paused-dark-20.png",
+          "24": "tray/dark/paused/paused-dark-24.png",
+          "32": "tray/dark/paused/paused-dark-32.png",
+          "48": "tray/dark/paused/paused-dark-48.png",
+          "128": "tray/dark/paused/paused-dark-128.png"
+        },
+        "ico": "tray/dark/paused/paused-dark.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      }
+    },
+    "Locked": {
+      "label": "已锁定",
+      "expression": "锁形",
+      "description": "继续测速，暂停自动切换。",
+      "light": {
+        "color": "#7050D7",
+        "svg": "tray/light/locked/locked-light.svg",
+        "optical": {
+          "16": "tray/light/locked/locked-light-16.svg",
+          "20": "tray/light/locked/locked-light-20.svg",
+          "24": "tray/light/locked/locked-light-24.svg"
+        },
+        "png": {
+          "16": "tray/light/locked/locked-light-16.png",
+          "20": "tray/light/locked/locked-light-20.png",
+          "24": "tray/light/locked/locked-light-24.png",
+          "32": "tray/light/locked/locked-light-32.png",
+          "48": "tray/light/locked/locked-light-48.png",
+          "128": "tray/light/locked/locked-light-128.png"
+        },
+        "ico": "tray/light/locked/locked-light.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      },
+      "dark": {
+        "color": "#B6A1FF",
+        "svg": "tray/dark/locked/locked-dark.svg",
+        "optical": {
+          "16": "tray/dark/locked/locked-dark-16.svg",
+          "20": "tray/dark/locked/locked-dark-20.svg",
+          "24": "tray/dark/locked/locked-dark-24.svg"
+        },
+        "png": {
+          "16": "tray/dark/locked/locked-dark-16.png",
+          "20": "tray/dark/locked/locked-dark-20.png",
+          "24": "tray/dark/locked/locked-dark-24.png",
+          "32": "tray/dark/locked/locked-dark-32.png",
+          "48": "tray/dark/locked/locked-dark-48.png",
+          "128": "tray/dark/locked/locked-dark-128.png"
+        },
+        "ico": "tray/dark/locked/locked-dark.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      }
+    },
+    "Starting": {
+      "label": "正在连接",
+      "expression": "三点",
+      "description": "正在读取后台配置，等待初始状态。",
+      "light": {
+        "color": "#2866D7",
+        "svg": "tray/light/starting/starting-light.svg",
+        "optical": {
+          "16": "tray/light/starting/starting-light-16.svg",
+          "20": "tray/light/starting/starting-light-20.svg"
+        },
+        "png": {
+          "16": "tray/light/starting/starting-light-16.png",
+          "20": "tray/light/starting/starting-light-20.png",
+          "24": "tray/light/starting/starting-light-24.png",
+          "32": "tray/light/starting/starting-light-32.png",
+          "48": "tray/light/starting/starting-light-48.png",
+          "128": "tray/light/starting/starting-light-128.png"
+        },
+        "ico": "tray/light/starting/starting-light.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      },
+      "dark": {
+        "color": "#76B6FF",
+        "svg": "tray/dark/starting/starting-dark.svg",
+        "optical": {
+          "16": "tray/dark/starting/starting-dark-16.svg",
+          "20": "tray/dark/starting/starting-dark-20.svg"
+        },
+        "png": {
+          "16": "tray/dark/starting/starting-dark-16.png",
+          "20": "tray/dark/starting/starting-dark-20.png",
+          "24": "tray/dark/starting/starting-dark-24.png",
+          "32": "tray/dark/starting/starting-dark-32.png",
+          "48": "tray/dark/starting/starting-dark-48.png",
+          "128": "tray/dark/starting/starting-dark-128.png"
+        },
+        "ico": "tray/dark/starting/starting-dark.ico",
+        "frames": [
+          16,
+          20,
+          24,
+          32,
+          48
+        ]
+      }
+    }
+  }
+}

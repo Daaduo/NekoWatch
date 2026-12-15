@@ -1,0 +1,46 @@
+[package]
+name = "clash-node-watch"
+version = "3.3.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+description = "NekoWatch monitors node latency and manages failover for Clash Verge Rev on Windows."
+
+[[bin]]
+name = "ClashNodeWatchRust"
+path = "src/main.rs"
+
+[[bin]]
+name = "ClashNodeWatchUI"
+path = "src/ui/main.rs"
+
+[dependencies]
+winapi = { version = "0.3.9", features = ["d2d1", "dwrite", "dcommon", "unknwnbase"] }
+eframe = { version = "0.32.3", default-features = false, features = ["glow", "default_fonts"] }
+egui_plot = "0.33"
+chrono = { version = "0.4", default-features = false, features = ["std","clock"] }
+toml_edit = "0.22"
+png = "0.18"
+tokio = { version = "1", features = ["rt", "time", "net", "macros", "sync", "io-util"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+percent-encoding = "2"
+anyhow = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader",
+    "Win32_System_Threading", "Win32_System_Pipes", "Win32_Security",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi",
+    "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_UI_HiDpi", "Win32_System_Registry", "Win32_Graphics_Dwm"
+] }
+
+[profile.release]
+lto = false
+opt-level = "s"
+strip = true
+codegen-units = 12
+panic = "abort"

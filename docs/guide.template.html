@@ -1,0 +1,112 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>NekoWatch · 图文使用说明</title>
+<style>
+:root{--ink:#152747;--muted:#506586;--blue:#5847C9;--line:#dbe4f2;--sheet:#f6f9ff}
+*{box-sizing:border-box}body{margin:0;font:16px/1.8 'Segoe UI','Microsoft YaHei UI',sans-serif;color:var(--ink)}a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+header{border-bottom:1px solid var(--line);background:var(--sheet)}.bar,.layout{max-width:1200px;margin:auto;padding:0 34px}.bar{height:74px;display:flex;gap:12px;align-items:center}.bar b{font-size:20px;letter-spacing:-.7px}.bar span{font-size:13px;color:var(--muted);margin-left:auto}
+.layout{display:grid;grid-template-columns:200px minmax(0,1fr);gap:55px}nav{position:sticky;top:24px;align-self:start;padding-top:26px;font-size:14px}
+nav a{display:block;padding:9px 12px;border-radius:8px;color:var(--muted)}nav a.active,nav a:hover{background:#efedff;text-decoration:none;color:var(--blue);font-weight:600}
+nav strong{padding:0 12px;font-size:12px;color:var(--muted);letter-spacing:2px;display:block;margin-bottom:9px}
+main{min-width:0;padding-bottom:70px}main>div.intro{padding:48px 0 26px}.intro p{font-size:17px;max-width:690px;color:var(--muted)}
+h1,h2,h3,p,figure,ol,ul{margin:0}h1{font:700 clamp(30px,4vw,42px)/1.4 'Microsoft YaHei UI',sans-serif;letter-spacing:-1px;margin:6px 0 13px}
+h2{font-size:25px;line-height:1.5;margin:4px 0 15px}h3{font-size:18px;margin:23px 0 6px}p+p{margin-top:10px}
+section{padding:35px 0 39px;scroll-margin-top:8px;border-top:1px solid var(--line)}
+.eyebrow{font-size:12px;letter-spacing:1.8px;color:var(--blue);font-weight:700}ol,ul{padding-left:24px}li{padding-left:4px;margin:5px 0}li::marker{color:var(--blue);font-weight:700}
+.note{border-left:3px solid var(--blue);background:#eef4ff;padding:12px 18px;margin:18px 0 0;color:#234270;font-size:15px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:24px;align-items:center}.row.mini{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
+figure{margin:20px 0 4px;break-inside:avoid}figure img{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--line);cursor:zoom-in}figcaption{font-size:13px;margin-top:8px;color:var(--muted);text-align:center}
+code,kbd{font:14px/1.7 Consolas,'Microsoft YaHei UI',monospace;overflow-wrap:anywhere;background:#eef2fa;border-radius:5px;padding:2px 5px}kbd{border:1px solid var(--line)}table{width:100%;border-collapse:collapse;margin:14px 0;font-size:15px}th,td{padding:11px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}th{background:var(--sheet)}td:first-child{width:25%;font-weight:600}
+summary{font-weight:600;cursor:pointer;padding:12px 0}details{border-bottom:1px solid var(--line)}details p{padding-bottom:16px;color:var(--muted)}
+dialog{background:transparent;max-width:98vw;max-height:97vh;padding:0;border:0;overflow:auto}dialog::backdrop{background:#080f21dc}dialog img{display:block;max-width:96vw;max-height:91vh;cursor:zoom-out}dialog button{position:fixed;right:16px;top:12px;border:none;border-radius:6px;background:white;color:var(--ink);padding:9px 16px;cursor:pointer}
+footer{font-size:13px;color:var(--muted);padding-top:18px}
+@media(max-width:920px){.layout{display:block}.bar,.layout{padding:0 18px}nav{display:flex;gap:2px;position:static;flex-wrap:wrap;padding-top:18px}nav strong{display:none}nav a{padding:4px 8px}main>div.intro{padding-top:26px}.row,.row.mini{display:block}.row.mini figure{max-width:385px;margin:20px auto 0}.bar span{font-size:11px}.bar b{font-size:17px}}
+@media print{nav,dialog,.bar span{display:none}.layout{display:block;padding:0}.bar{height:55px}section{padding:14px 0}body{font-size:11pt}h2,h3{break-after:avoid}figure img{max-height:57vh;object-fit:contain}details p{display:block}a{color:inherit}*{print-color-adjust:exact}}
+.faces{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,224px),1fr));gap:16px 24px;margin:20px 0 12px;padding:20px;background:#f4f5fc;border-radius:12px}
+.faces div{display:grid;grid-template-columns:30px 1fr;column-gap:12px;align-items:center}
+.faces img{width:28px;height:28px;grid-row:span 2}.faces small{color:var(--muted);font-size:13px}
+figure img:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+.intro h1{letter-spacing:0}.bar b{letter-spacing:0}.note{background:#f2f0ff;color:#383461}
+pre{padding:14px 16px;background:#f4f5fc;white-space:pre-wrap;overflow-wrap:anywhere}pre code{padding:0;background:none}
+@media(max-width:540px){.bar span{max-width:120px;text-align:right}.bar{gap:8px}td,th{padding:8px}td:first-child{width:24%}.faces{padding:15px}h2{font-size:22px}}
+.mini img{border-radius:4.5% / 3.2%}
+nav a:hover:not(.active){color:var(--blue);background:transparent;font-weight:500;text-decoration:underline}
+.note a{font-weight:600;text-decoration:underline;text-underline-offset:3px}
+</style></head>
+<body id="top"><header><div class="bar"><img width="34" height="34" src="{{BRAND_MARK}}" alt=""><b>NekoWatch</b><span>Windows x64　 /　v{{VERSION}}　 /　离线手册</span></div></header>
+<div class="layout"><nav><strong>使用说明</strong><a href="#install">01　安装与迁移</a><a href="#first">02　首次配置</a><a href="#tray">03　使用托盘</a><a href="#monitor">04　查看延迟</a><a href="#policy">05　配置切换策略</a><a href="#history">06　分析与记录</a><a href="#settings">07　登录启动</a><a href="#upgrade">08　升级与卸载</a><a href="#help">09　常见问题</a></nav>
+<main><div class="intro"><div class="eyebrow">NEKOWATCH　/　使用指南</div><h1>从选择节点到自动切换</h1><p>只管理 Clash Verge Rev 的「节点选择」。你可以指定优先节点和备用节点，后台按策略监测，OpenAI 策略组保留原来的选择。</p>
+<div class="note">从 3.2 升级请先看<a href="#legacy">旧版迁移</a>。已安装 NodeWatch 3.3 的用户请看<a href="#upgrade">覆盖升级</a>。向导与监测截图使用示例数据，单击图片可放大，按 Esc 返回。</div></div><section id="install"><div class="eyebrow">01　/　安装与迁移</div><h2>选择安装版或便携版</h2>
+<table><thead><tr><th>适用方式</th><th>如何启动</th></tr></thead><tbody>
+<tr><td>安装版</td><td>运行 <code>NekoWatch-{{VERSION}}-Setup-x64.exe</code>。首次安装默认放在 <code>%LOCALAPPDATA%\NekoWatch</code>。按需勾选桌面快捷方式和登录启动，完成后选择「启动 NekoWatch」。</td></tr>
+<tr><td>便携版</td><td>完整解压 <code>NekoWatch-{{VERSION}}-Portable-x64.zip</code> 至当前用户可写的目录，在 <code>NekoWatch\app</code> 中双击 <code>ClashNodeWatchRust.exe</code>。两个 EXE 沿用旧文件名。请将它们放在一起。</td></tr>
+</tbody></table><p>两个版本都需要 Windows x64 与 Clash Verge Rev。请先启动 Clash，选好订阅并使用规则模式。请勿同时运行两份监测后台。</p>
+<div class="row" id="legacy"><div><h3>已有 3.2 配置和历史</h3><ol><li>关闭管理窗口，在旧版托盘右键选择「退出本次监测」。备份 <code>%LOCALAPPDATA%\ClashNodeWatch\Rust</code>。</li><li>运行安装版，选择新的可写目录。勾选「导入 3.2 配置与历史」。</li><li>如旧版有登录快捷方式，同时勾选登录启动。安装程序将核对并备份旧快捷方式，改用新版后台。</li><li>启动后核对策略和切换记录。旧目录保留，迁移不重置检测间隔。</li></ol></div><figure><img src="images/install.png" alt="图 1　安装时的可选任务。仅在检测到旧配置且新位置没有数据时提供迁移。" loading="lazy"><figcaption>图 1　安装时的可选任务。仅在检测到旧配置且新位置没有数据时提供迁移。</figcaption></figure></div>
+<div class="note">不希望接替旧版自启时，可先将旧快捷方式移出启动文件夹，再只勾选导入。迁移成功后可跳到<a href="#tray">托盘操作</a>。</div>
+<details><summary>用便携版导入 3.2 数据</summary><p>先退出并备份旧版，移出旧登录快捷方式。首次启动前，确认新目录中还没有 <code>data</code> 和 <code>logs</code>，在新 <code>app</code> 目录打开 PowerShell，执行下列命令。</p>
+<pre><code>$old = Join-Path $env:LOCALAPPDATA 'ClashNodeWatch\Rust'
+$p = Start-Process -FilePath '.\ClashNodeWatchRust.exe' -ArgumentList '--migrate-from', ('"' + $old + '"') -WindowStyle Hidden -PassThru -Wait
+if ($p.ExitCode -ne 0) { throw '导入失败，请保留旧目录，检查配置、历史库和目标位置' }</code></pre>
+<p>导入完成后程序自行退出。核对新目录里的配置、数据库和日志，再双击后台程序启动。需要登录启动时，在「设置」中重新开启。</p></details></section>
+<section id="first"><div class="eyebrow">02　/　首次配置</div><h2>用三个步骤启用监测</h2>
+<h3>第一步　识别当前订阅</h3><p>程序会读取 Clash 当前使用的本机订阅 ID 和「节点选择」中的可选节点。看到「已连接」后，核对当前使用的节点，再点「选择监测节点」。如果检测失败，先修复页面底部提示的问题，再点「重新检测」。</p>
+<figure><img src="images/connect.png" alt="图 2　示例订阅包含 8 个可选节点。实际数量以本机为准。" loading="lazy"><figcaption>图 2　示例订阅包含 8 个可选节点。实际数量以本机为准。</figcaption></figure>
+<h3>第二步　分配优先和备用节点</h3><p>使用搜索框定位节点，在每行右侧选择「优先」「备用」或「忽略」。合计选择 2 至 16 个节点，至少一个优先节点。示例将美国 1、美国 2 设为优先，美国 3、美国 4 设为备用。分组内的具体选择取决于策略。</p>
+<figure><img src="images/choose.png" alt="图 3　「使用中」是当前线路。右上角显示两组的数量。" loading="lazy"><figcaption>图 3　「使用中」是当前线路。右上角显示两组的数量。</figcaption></figure>
+<h3>第三步　核对策略并确认</h3><p>全新配置默认每 30 秒测一次，延迟超过 500 ms、超时或失败记为一次异常。连续 2 次异常且有达标候选时，才触发稳定优先策略的换线。点击数字可以修改。点「确认并启用」后再次检查订阅和名单，保存并启动后台。点「稍后配置」会直接退出。</p>
+<figure><img src="images/confirm.png" alt="图 4　全新配置默认每 30 秒检测。迁移时保留原来的检测间隔。" loading="lazy"><figcaption>图 4　全新配置默认每 30 秒检测。迁移时保留原来的检测间隔。</figcaption></figure>
+<div class="note">当前线路不在名单时，程序会暂停干预。请先在 Clash 的「节点选择」中选择一个名单内的实际节点。程序不会替你修改 OpenAI 或其他策略组。</div></section>
+<section id="tray"><div class="eyebrow">03　/　托盘</div><h2>左键先看 Mini，按需进入管理界面</h2>
+<p>悬停猫头图标可读到状态和延迟。图标配色跟随 Windows 任务栏，Mini 的主题可以单独设置。</p>
+<div class="faces">
+<div><img alt="" src="{{tray-good}}"><strong>监测中</strong><small>当前节点达标</small></div>
+<div><img alt="" src="{{tray-attention}}"><strong>需关注</strong><small>圆眼提示超限、失败或数据过期</small></div>
+<div><img alt="" src="{{tray-fault}}"><strong>检测异常</strong><small>检查 Clash 连接和可用节点</small></div>
+<div><img alt="" src="{{tray-paused}}"><strong>已暂停</strong><small>暂停定时检测与自动切换</small></div>
+<div><img alt="" src="{{tray-locked}}"><strong>已锁定</strong><small>继续检测，保持当前节点</small></div>
+<div><img alt="" src="{{tray-starting}}"><strong>正在连接</strong><small>等待后台初始化</small></div>
+</div>
+<p>如需固定显示紫色侧耳猫，请在「设置 → 托盘与 Mini 窗口」取消勾选「图标跟随状态」。这不会暂停监测。</p>
+<div class="row mini"><div><h3>快速查看</h3><ul><li>左键点通知区域的猫头图标展开 Mini，再点一次收起。若看不到图标，请展开任务栏的隐藏图标菜单。</li><li>顶部显示在用节点、延迟和近 15 分钟趋势。悬停其他节点时可对照近一小时的统计。</li><li>图钉可临时固定窗口，拖动顶栏可移动。关闭窗口后解除固定。</li><li>「立即测速」只做额外采样。「锁定节点」继续测速并停止自动换线。「暂停监测」暂停定时探测。</li><li>点「打开管理界面」进入总览。点「切换记录」可直接查看事件，右下角省略号提供更多工具。</li></ul></div><figure><img src="images/mini.png" alt="图 5　当前节点打勾，橙色延迟超过阈值。" loading="lazy"><figcaption>图 5　当前节点打勾，橙色延迟超过阈值。</figcaption></figure></div>
+<div class="row mini"><div><h3>手动切换前先对比</h3><p>点击其他节点可对比两端的最近延迟。将鼠标指向曲线可查看采样时刻和读数。只有点「确认切换」才会提交命令。点「取消」或按 <kbd>Esc</kbd> 返回列表。</p><p>后台会重新核对当前线路并回读结果。如果显示未确认，先查看 Clash 实际选择，再决定是否重试。</p><p>关掉 Mini 或管理窗口后，后台会继续工作。要结束本次运行，右键托盘并选择「退出本次监测」，再次确认。</p></div><figure><img src="images/switch.png" alt="图 6　示例中目标节点慢 28 ms，可以直接取消。" loading="lazy"><figcaption>图 6　示例中目标节点慢 28 ms，可以直接取消。</figcaption></figure></div></section>
+<section id="monitor"><div class="eyebrow">04　/　监测</div><h2>判断延迟升高是否需要干预</h2><p>总览里查看「当前延迟」和「连续异常」。一次偶发尖峰不会让默认策略立刻换线。点击节点卡可以查看其他节点的曲线，在用节点以「正在使用」为准。</p>
+<figure><img src="images/overview.png" alt="图 7　总览同时显示阈值、采样时间、在用线路和最近切换。" loading="lazy"><figcaption>图 7　总览同时显示阈值、采样时间、在用线路和最近切换。</figcaption></figure>
+<p>进入「节点」调整名单。可从 Clash 选择候选节点，拖动排序，或在「更多」中调整分组。核对名单后点「保存并应用」，确认变更。检测和换线按钮在离线预览中呈灰色，正常连接后才可用。</p>
+<figure><img src="images/nodes.png" alt="图 8　左侧拖动手柄用于排序，右侧可查看详情和更多操作。" loading="lazy"><figcaption>图 8　左侧拖动手柄用于排序，右侧可查看详情和更多操作。</figcaption></figure></section>
+<section id="policy"><div class="eyebrow">05　/　切换策略</div><h2>优先稳定，还是优先低延迟</h2>
+<p>在「策略」页选择方式，按需调整采样、超时和防抖参数。先点「运行对照」查看最近 24 小时的历史模拟，再点「保存并应用」。模拟不会改变 Clash 选择，历史结果也不能预测未来网络状况。</p>
+<figure><img src="images/policy.png" alt="图 9　左侧控制检测频率与触发条件，右侧控制切换冷却及回切。" loading="lazy"><figcaption>图 9　左侧控制检测频率与触发条件，右侧控制切换冷却及回切。</figcaption></figure>
+<table><tr><th>策略</th><th>适合的场景</th></tr><tr><td>稳定优先</td><td>健康时保留当前节点，连续异常后再切换。适合日常工作。</td></tr><tr><td>最低延迟</td><td>希望主动寻找更快线路时使用。结合最小改善幅度与连续轮次减少抖动。</td></tr><tr><td>故障转移</td><td>能连接就尽量保留，重点处理探测失败。</td></tr><tr><td>主备回切</td><td>优先节点持续恢复后，允许从备用组返回优先组。</td></tr><tr><td>综合评分</td><td>综合考虑延迟、波动和失败记录，适合存在偶发尖峰的网络。</td></tr></table></section>
+<section id="history"><div class="eyebrow">06　/　分析与记录</div><h2>看懂超时与切换原因</h2>
+<p>「分析」页可以更改时间范围、对比多条线路和导出 CSV。P95 表示约 95% 的有效采样不超过该值。失败会降低达标率，图上显示断点或红叉，不能当作 0 ms。</p>
+<figure><img src="images/analysis.png" alt="图 10　上方对照各节点质量，下方查看同一时刻的延迟曲线。" loading="lazy"><figcaption>图 10　上方对照各节点质量，下方查看同一时刻的延迟曲线。</figcaption></figure>
+<p>「记录」页可按自动、手动和异常等类型筛选。点击某条事件即可查看前后线路和当时各节点的测速结果。「已确认」表示已回读目标节点。切换通常只影响新连接，软件不会强制断开已有连接。</p>
+<figure><img src="images/events.png" alt="图 11　美国 1 探测失败，后台确认已切换到美国 2。" loading="lazy"><figcaption>图 11　美国 1 探测失败，后台确认已切换到美国 2。</figcaption></figure></section>
+<section id="settings"><div class="eyebrow">07　/　系统设置</div><h2>设置登录启动和托盘外观</h2>
+<p>在「设置」中调整主题、缩放、图标和通知。在「后台与文件」勾选「登录 Windows 时启动后台」即可启用当前用户的登录启动，取消勾选即可关闭。下次登录只启动托盘。若页面提示有旧版快捷方式或其他版本，先核对原启动项，避免重复启动。</p>
+<figure><img src="images/settings.png" alt="图 12　「后台与文件」显示版本、登录启动、数据目录和日志入口。" loading="lazy"><figcaption>图 12　「后台与文件」显示版本、登录启动、数据目录和日志入口。</figcaption></figure>
+<p>右键托盘也能通过「文件与工具」访问日志、运行统计和数据目录。导出的 CSV 存放在 <code>data\exports</code>，分享前请检查其中的节点名和时间信息。</p></section>
+<section id="upgrade"><div class="eyebrow">08　/　维护</div><h2>保留配置和历史升级</h2>
+<p>NodeWatch 3.3 安装版可直接覆盖升级，安装时沿用原目录。无需再次导入 3.2 数据。Windows 登录项仍保留旧版内部名称，避免重复启动。</p>
+<ol><li>退出管理端并从托盘退出后台，备份整个 <code>data</code> 文件夹。不要只复制数据库主文件。</li><li>安装版运行新安装包，选择同一安装目录。便携版仅替换 <code>app</code> 中的两个 EXE 和同级说明文件，保留原 <code>data</code> 与 <code>logs</code>。</li><li>重新启动后台，核对版本、策略、切换记录及登录启动选项。本版使用手动升级。</li></ol>
+<h3>卸载</h3><p>安装版从 Windows「设置 → 应用 → 已安装的应用」卸载 NekoWatch。卸载会移除本次安装的程序、快捷方式和指向本安装的登录项，默认保留数据、日志与旧版备份。便携版请先在设置里关闭登录启动，再退出并移走程序文件。若要彻底清除数据，请先核对备份。</p></section>
+<section id="help"><div class="eyebrow">09　/　排查</div><h2>常见问题</h2>
+<details open><summary>检测不到订阅或节点</summary><p>检查 Clash Verge Rev 是否在同一 Windows 用户下运行，已选择订阅和规则模式。「节点选择」应为手动选择组，并包含至少两个实际节点。嵌套策略组、直连和拒绝规则不能作为监测节点。</p></details>
+<details><summary>看到高延迟却没换线</summary><p>核对连续异常轮数、冷却时间、锁定状态和备用节点是否达标。如果所有节点都不达标，软件会等待下一轮。当前订阅不匹配时会暂停干预。</p></details>
+<details><summary>打开管理端后仍显示后台未连接</summary><p>请确认两个 EXE 在同一个 app 文件夹，并退出其他版本的托盘后台。从该文件夹运行 ClashNodeWatchRust.exe，检查 logs 下的 monitor.log 与 error.log。</p></details>
+<details><summary>更换了订阅</summary><p>程序只管理已绑定订阅。先退出后台并备份 data，随后在全新可写目录解压便携版，重新运行向导选择名单。旧目录的历史仍保留。</p></details>
+<details><summary>移动便携版后如何恢复登录启动</summary><p>请在移动之前取消原位置的登录启动，移动完整目录，再在新位置重新勾选。其他位置已有登录项时，新副本不会直接覆盖它。</p></details>
+</section><footer>NekoWatch {{VERSION}}　·　Windows 安装程序使用 Inno Setup 构建　·　<a href="#top">回到顶部 ↑</a></footer>
+</main></div><dialog id="zoom"><img alt="放大的界面截图"><button type="button">关闭　Esc</button></dialog>
+<script>
+const box=document.querySelector('#zoom');
+for(const img of document.querySelectorAll('figure img')){
+ img.tabIndex=0;img.setAttribute('role','button');
+ img.onclick=()=>{const full=box.querySelector('img');full.src=img.src;full.alt=img.alt;box.showModal()};
+ img.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();img.click()}}
+}
+box.onclick=()=>box.close();
+function mark(){let a;for(const s of document.querySelectorAll('main section'))if(s.getBoundingClientRect().top<160)a=s.id;
+for(const n of document.querySelectorAll('nav a'))n.classList.toggle('active',n.hash==='#'+(a||'install'))}
+addEventListener('scroll',mark,{passive:true});mark()
+</script></body></html>

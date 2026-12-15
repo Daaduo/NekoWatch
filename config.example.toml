@@ -1,0 +1,31 @@
+# 示例配置。填写订阅 ID、核对节点名后，设置 enabled = true。
+# 保存后自动加载。配置无效会暂停切换，修复后自动恢复。
+[monitor]
+enabled = false
+interval = 30                  # 秒
+timeout = 5000                 # 单次测速上限，毫秒
+max_latency = 500              # 等于阈值时仍算健康
+failure_threshold = 2
+
+[clash]
+profile = "REPLACE_ME"         # 填写本机订阅 ID，勿填订阅链接
+group = "节点选择"
+
+[nodes]
+primary = ["美国 1", "美国 2"]
+backup = ["美国 3", "美国 4"]
+
+[probe]
+url = "https://cp.cloudflare.com/generate_204"
+# 只有全部测速均失败才复核，复核只用于诊断，不用来切换
+fallback_url = "https://www.gstatic.com/generate_204"
+
+[log]
+max_size_mb = 5
+
+[strategy]
+mode = "stable"
+cooldown = 0
+margin = 100
+recovery = 3
+retention = 30
