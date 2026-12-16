@@ -49,10 +49,34 @@ pub(super) fn summary(s: &DisplayState) -> (String, Tone) {
         return ("采样已过期，等待更新".into(), Tone::Attention);
     }
     if v.locked {
+        if v.lock_until > 0 {
+            return (
+                format!(
+                    "锁定剩余 {} 分钟 · 仅测速",
+                    ((v.lock_until - now()).max(0) + 59) / 60
+                ),
+                Tone::Neutral,
+            );
+        }
         return ("已锁定，继续测速但不自动切换".into(), Tone::Neutral);
     }
+    if !v.next_check.is_empty() {
+        return (
+            if v.failed > 0 {
+                format!("连续失败 {} 次 · 待复核", v.failed)
+            } else {
+                v.next_check.clone()
+            },
+            Tone::Attention,
+        );
+    }
     if s.bad > 0 {
-        let next = if s.bad < c.monitor.failure_threshold {
+        let limit = if v.bad_limit > 0 {
+            v.bad_limit
+        } else {
+            c.monitor.failure_threshold
+        };
+        let next = if s.bad < limit {
             "等待下一轮检测"
         } else if v.status.contains("冷却") {
             "切换冷却中"
@@ -60,10 +84,7 @@ pub(super) fn summary(s: &DisplayState) -> (String, Tone) {
             "检查可用节点"
         };
         return (
-            format!(
-                "连续异常 {}/{}  ·  {next}",
-                s.bad, c.monitor.failure_threshold
-            ),
+            format!("连续异常 {}/{}  ·  {next}", s.bad, limit),
             Tone::Attention,
         );
     }
@@ -89,11 +110,14 @@ pub(super) fn summary(s: &DisplayState) -> (String, Tone) {
             Tone::Neutral,
         );
     }
+    let hourly = stats(
+        &s.history[s.history.partition_point(|r| r.at < now() - 3600)..],
+        &v.current,
+    );
     (
         format!(
-            "{}  ·  {} ms",
-            c.strategy.mode.title(),
-            c.monitor.max_latency
+            "保持当前节点  ·  近 1 小时达标 {}",
+            rate(hourly.good, hourly.count)
         ),
         Tone::Neutral,
     )
@@ -172,12 +196,35 @@ pub(super) fn notice(s: &DisplayState, n: &str) -> (String, Tone) {
         {
             ("最近一次延迟超过当前阈值".into(), Tone::Attention)
         }
+        _ if v.follows_group == Some(true) => {
+            ("OpenAI 跟随此组，新连接也可能换线".into(), Tone::Attention)
+        }
         _ => ("仅更改「节点选择」，保留现有连接".into(), Tone::Neutral),
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn summary_prioritizes_live_warnings_and_sessions() {
+        let mut s = crate::tray::tests::state();
+        assert!(summary(&s).0.contains("保持"));
+        s.bad = 1;
+        s.snapshot
+            .last
+            .as_mut()
+            .unwrap()
+            .values
+            .insert(s.snapshot.current.clone(), 650);
+        assert!(summary(&s).0.contains("异常"));
+        s.snapshot.next_check = "失败复核".into();
+        assert!(summary(&s).0.contains("复核"));
+        s.snapshot.locked = true;
+        assert!(summary(&s).0.contains("锁定"));
+        s.config = None;
+        s.snapshot.status.clear();
+        assert!(summary(&s).0.contains("连接后台"));
+    }
     #[test]
     fn truncation_keeps_unicode_and_single_lines() {
         assert_eq!(compact("美国 1", 6), "美国 1");

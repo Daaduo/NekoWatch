@@ -144,6 +144,7 @@ struct Probe {
 pub struct State {
     pub current: String,
     pub available: Vec<String>,
+    pub follows_group: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +209,23 @@ pub async fn discover() -> Result<Discovery> {
         nodes,
     })
 }
+fn follows_group(list: &Listing, group: &str) -> Option<bool> {
+    let mut at = "OpenAI";
+    for _ in 0..=list.proxies.len().min(32) {
+        if at == group {
+            return Some(true);
+        }
+        let proxy = list.proxies.get(at)?;
+        if proxy.all.is_none() {
+            return Some(false);
+        }
+        if proxy.now.is_empty() {
+            return None;
+        }
+        at = &proxy.now;
+    }
+    None
+}
 fn group(list: Listing, cfg: &Config) -> Result<State> {
     let selector = list
         .proxies
@@ -230,6 +248,7 @@ fn group(list: Listing, cfg: &Config) -> Result<State> {
         .cloned()
         .collect();
     Ok(State {
+        follows_group: follows_group(&list, &cfg.clash.group),
         current: selector.now.clone(),
         available,
     })
@@ -239,7 +258,21 @@ fn enc(name: &str) -> String {
     utf8_percent_encode(name, NON_ALPHANUMERIC).to_string()
 }
 
-async fn exchange<T>(pipe: T, path: &str, data: Option<Vec<u8>>) -> Result<(StatusCode, Bytes)>
+#[derive(Debug)]
+pub struct Cancelled;
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("运行状态已改变，未发送切换请求")
+    }
+}
+impl std::error::Error for Cancelled {}
+
+async fn exchange<T>(
+    pipe: T,
+    path: &str,
+    data: Option<Vec<u8>>,
+    allowed: impl Fn() -> bool,
+) -> Result<(StatusCode, Bytes)>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -260,6 +293,8 @@ where
         .header("Connection", "close")
         .header("Content-Type", "application/json")
         .body(Full::new(Bytes::from(data.unwrap_or_default())))?;
+    // Last check after connecting and handshaking. Once dispatched, always read back.
+    ensure!(allowed(), Cancelled);
     let res = tx.send_request(req).await?;
     let code = res.status();
     let body = Limited::new(res.into_body(), 4 * 1024 * 1024)
@@ -293,19 +328,20 @@ impl Api {
         path: &str,
         body: Option<Vec<u8>>,
         ms: u64,
+        allowed: impl Fn() -> bool,
     ) -> Result<(StatusCode, Bytes)> {
         timeout(Duration::from_millis(ms), async {
             let pipe = when_ready(|| ClientOptions::new().open(&self.pipe))
                 .await
                 .context("连接本机管道失败")?;
             ensure!(server_pid(&pipe)? == self.pid, "内核已重启，本轮取消");
-            exchange(pipe, path, body).await
+            exchange(pipe, path, body, allowed).await
         })
         .await
         .context("本机管道请求超时")?
     }
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let (status, body) = self.call(path, None, 3000).await?;
+        let (status, body) = self.call(path, None, 3000, || true).await?;
         ensure!(status.is_success(), "读取内核状态失败 HTTP {status}");
         Ok(serde_json::from_slice(&body)?)
     }
@@ -333,7 +369,7 @@ impl Api {
             enc(n),
             enc(url)
         );
-        let (status, b) = self.call(&path, None, ms + 2500).await?;
+        let (status, b) = self.call(&path, None, ms + 2500, || true).await?;
         match status.as_u16() {
             200 => Ok((serde_json::from_slice::<Probe>(&b)?.delay, String::new())),
             408 | 504 => Ok((0, "超时".into())),
@@ -385,13 +421,13 @@ impl Api {
     ) -> Result<()> {
         let new_state = self.state(cfg).await?;
         ensure!(
-            authorized(cfg, old, &new_state, target) && allowed(),
+            authorized(cfg, old, &new_state, target),
             "手动选择、配置或运行状态已改变，取消切换"
         );
         let path = format!("/proxies/{}", enc(&cfg.clash.group));
         let body = serde_json::to_vec(&serde_json::json!({"name":target}))?;
         let (status, _) = self
-            .call(&path, Some(body), 3500)
+            .call(&path, Some(body), 3500, allowed)
             .await
             .context("写入结果未知，等待下轮回读")?;
         ensure!(status.is_success(), "切换被内核拒绝 HTTP {status}");
@@ -418,6 +454,18 @@ fn authorized(c: &Config, old: &State, fresh: &State, next: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn openai_chain_is_read_only_and_cannot_loop() {
+        let list:Listing=serde_json::from_str(r#"{"proxies":{"OpenAI":{"all":["a"],"now":"a"},"a":{"all":["节点选择"],"now":"节点选择"}}}"#).unwrap();
+        assert_eq!(follows_group(&list, "节点选择"), Some(true));
+        let mut list = list;
+        list.proxies.get_mut("a").unwrap().now = "OpenAI".into();
+        assert_eq!(follows_group(&list, "节点选择"), None);
+        list.proxies.get_mut("a").unwrap().all = None;
+        assert_eq!(follows_group(&list, "节点选择"), Some(false));
+        list.proxies.remove("OpenAI");
+        assert_eq!(follows_group(&list, "节点选择"), None);
+    }
     use crate::config::defaults;
     #[tokio::test]
     async fn busy_instances_retry_only_before_request() {
@@ -458,6 +506,7 @@ mod tests {
         let x = State {
             current: "美国 2".into(),
             available: c.names().cloned().collect(),
+            follows_group: None,
         };
         assert!(!authorized(&c, &x, &x, "美国 1"));
         c.monitor.enabled = true;
@@ -501,9 +550,22 @@ mod tests {
             .await
             .unwrap();
         });
-        let (code, out) = exchange(a, &path, Some(body)).await.unwrap();
+        let (code, out) = exchange(a, &path, Some(body), || true).await.unwrap();
         assert_eq!(code, StatusCode::OK);
         assert_eq!(out, "{}");
         task.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn cancelled_switch_writes_no_bytes() {
+    use tokio::io::AsyncReadExt;
+    let (client, mut controller) = tokio::io::duplex(1024);
+    let e = exchange(client, "/fixture", Some(vec![]), || false)
+        .await
+        .unwrap_err();
+    assert!(e.is::<Cancelled>());
+    let mut bytes = Vec::new();
+    controller.read_to_end(&mut bytes).await.unwrap();
+    assert!(bytes.is_empty());
 }

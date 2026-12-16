@@ -17,6 +17,7 @@ use windows_sys::Win32::{
 };
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Snapshot {
     pub current: String,
     pub available: Vec<String>,
@@ -25,6 +26,14 @@ pub struct Snapshot {
     pub last: Option<Record>,
     pub paused: bool,
     pub locked: bool,
+    pub lock_until: i64,
+    pub follows_group: Option<bool>,
+    pub next_check: String,
+    pub bad_limit: u32,
+    pub failed: u32,
+    pub recommendation: String,
+    pub quality: std::collections::BTreeMap<String, u32>,
+    pub comparison: crate::protection::Comparison,
     pub due: i64,
     pub issue: String,
     pub busy: bool,
@@ -38,8 +47,14 @@ pub enum Request {
     Measure,
     Pause(bool),
     Lock(bool),
+    LockFor(u32),
     Switch { from: String, to: String },
     Save { old: Box<Config>, new: Box<Config> },
+}
+impl Request {
+    pub fn locks(&self) -> bool {
+        matches!(self, Self::Lock(true) | Self::LockFor(15 | 30 | 60))
+    }
 }
 #[derive(Serialize, Deserialize)]
 pub struct Response {

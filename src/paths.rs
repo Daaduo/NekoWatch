@@ -184,7 +184,7 @@ mod tests {
                 source.join("config.toml"),
                 EXAMPLE
                     .replace(PROFILE_PLACEHOLDER, "test_profile")
-                    .replace("interval = 30", "interval = 60"),
+                    .replace("interval = 60", "interval = 30"),
             )
             .unwrap();
             source
@@ -239,7 +239,7 @@ mod tests {
         }
         p.migrate_from(&old).unwrap();
         assert_eq!(Config::load(&p.data).unwrap(), cfg);
-        assert_eq!(cfg.monitor.interval, 60);
+        assert_eq!(cfg.monitor.interval, 30);
         assert!(p.logs.join("monitor.log.1").is_file() && p.logs.join("stats.txt").is_file());
         assert!(
             p.data.join("exports/导出.csv").is_file()

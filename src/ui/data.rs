@@ -138,8 +138,20 @@ pub fn connect(
                 };
                 match read() {
                     Ok((rows, events)) => {
-                        if preview && let Some(r) = rows.iter().rev().find(|x| x.sample()) {
+                        if preview && let Some(i) = rows.iter().rposition(|x| x.sample()) {
+                            let r = &rows[i];
+                            let quality = clash_node_watch::protection::live_ratings(
+                                &c,
+                                &rows[..i],
+                                &r.values,
+                            );
+                            let recommendation = clash_node_watch::protection::suggest(
+                                &c, &r.current, &r.values, &quality,
+                            )
+                            .unwrap_or_default();
                             let snap = Snapshot {
+                                quality,
+                                recommendation,
                                 current: r.current.clone(),
                                 last: Some(r.clone()),
                                 all: c.names().cloned().collect(),
@@ -182,45 +194,55 @@ pub fn simulate(rows: &[Record], cfg: &Config) -> ResultSet {
     let mut p = Policy::default();
     let mut exit = String::new();
     let mut streak = 0;
-    let mut last = 0;
-    for r in rows.iter().filter(|x| x.sample() && x.kind != "手动测速") {
-        if !cfg.names().all(|v| r.values.contains_key(v)) {
+    let mut last = None;
+    let mut was_bad = false;
+    for r in rows {
+        if r.kind == "手动测速" || !r.check.is_empty() {
             continue;
         }
-        if exit.is_empty() {
+        if !r.sample() || !cfg.names().all(|v| r.values.contains_key(v)) || r.kind == "切换未确认"
+        {
+            last = None;
+            continue;
+        }
+        let dt = last.and_then(|at| r.elapsed_since(at));
+        if dt.is_none() {
+            p = Policy::default();
+            streak = 0;
+            was_bad = false;
             exit = if cfg.names().any(|x| *x == r.before) {
                 r.before.clone()
             } else {
                 cfg.nodes.primary[0].clone()
             };
         }
-        if r.at - last > r.interval as i64 + 20 {
-            p = Policy::default();
-            streak = 0;
+        if was_bad {
+            streak += dt.unwrap_or_default();
+            out.slowest = out.slowest.max(streak);
         }
-        last = r.at;
+        last = Some(r.at);
         out.n += 1;
+        let ms = r.values[&exit];
         if cfg.names().all(|n| r.values[n] == 0) {
-            p = Policy::default();
-        } else if let Action::Switch(to) = p.assess(
+            p.clear_streak();
+        } else if let Action::Switch(to) = p.evaluate(
             cfg,
             &exit,
             &r.values,
             Duration::from_secs(r.at.max(0) as u64),
+            false,
         ) {
             exit = to;
             out.changes += 1;
         }
-        let ms = r.values[&exit];
         if ms == 0 {
             out.failures += 1;
         } else {
             out.good_ms += ms as u64;
         }
-        if ms == 0 || ms > 500 {
+        was_bad = ms == 0 || ms > cfg.monitor.max_latency;
+        if was_bad {
             out.bad += 1;
-            streak += r.interval as i64;
-            out.slowest = out.slowest.max(streak);
         } else {
             streak = 0;
         }
@@ -240,13 +262,13 @@ pub fn export(home: &Path, rows: &[Record]) -> Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("节点明细-{}.csv", dt(now(), "%Y%m%d-%H%M%S")));
     let mut text = String::from(
-        "\u{feff}时间,类型,原节点,选择或目标,采样节点,延迟ms,异常,阈值ms,原因,数据来源\r\n",
+        "\u{feff}时间,类型,原节点,选择或目标,采样节点,延迟ms,异常,阈值ms,原因,数据来源,复核类型,模拟在用,模拟建议切至\r\n",
     );
     for r in rows {
         let mut add = |n: &str, ms: &str, e: &str| {
             let _ = writeln!(
                 text,
-                "{},{},{},{},{},{},{},{},{},{}\r",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{}\r",
                 dt(r.at, "%Y-%m-%d %H:%M:%S"),
                 safe(&r.kind),
                 safe(&r.before),
@@ -256,7 +278,10 @@ pub fn export(home: &Path, rows: &[Record]) -> Result<PathBuf> {
                 safe(e),
                 r.limit,
                 safe(&r.reason),
-                safe(&r.source)
+                safe(&r.source),
+                safe(&r.check),
+                safe(&r.trial_node),
+                safe(&r.trial_to)
             );
         };
         if r.values.is_empty() {
@@ -316,7 +341,14 @@ mod tests {
         }
         assert_eq!(simulate(&rows[..2], &c).changes, 0);
         let out = simulate(&rows, &c);
-        assert_eq!((out.n, out.changes, out.bad, out.good_ms), (2, 1, 1, 820));
+        // The first two probes measured 610 on the selected node. The 210 ms
+        // candidate only carries traffic after the second decision.
+        assert_eq!((out.n, out.changes, out.bad, out.good_ms), (2, 1, 2, 1220));
+        let mut third = rows.last().unwrap().clone();
+        third.at += 60;
+        rows.push(third);
+        let out = simulate(&rows, &c);
+        assert_eq!((out.n, out.changes, out.bad, out.good_ms), (3, 1, 2, 1430));
         assert_eq!(safe("  =1+2"), "\"'  =1+2\"");
         assert_eq!(safe("a,b\""), "\"a,b\"\"\"");
     }

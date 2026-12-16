@@ -3,7 +3,6 @@ use super::*;
 pub(super) enum Symbol {
     Pin,
     Close,
-    Check,
     Arrow,
     Back,
     Bolt,
@@ -55,7 +54,6 @@ pub(super) fn icon(c: &Canvas, x: f32, y: f32, g: Symbol, ink: u32) {
             stroke(&[(-5, -5), (5, 5)]);
             stroke(&[(-5, 5), (5, -5)]);
         }
-        Check => stroke(&[(-5, 0), (-2, 3), (5, -4)]),
         Arrow => stroke(&[(-2, -4), (2, 0), (-2, 4)]),
         Back => stroke(&[(2, -5), (-3, 0), (2, 5)]),
         Bolt => stroke(&[(1, -8), (-6, 1), (0, 1), (-1, 8), (6, -1), (0, -1), (1, -8)]),

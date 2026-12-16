@@ -4,6 +4,7 @@ pub mod display;
 pub mod icon;
 pub mod paths;
 pub mod policy;
+pub mod protection;
 pub mod protocol;
 #[cfg(test)]
 mod replay;

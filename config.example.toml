@@ -2,7 +2,7 @@
 # 保存后自动加载。配置无效会暂停切换，修复后自动恢复。
 [monitor]
 enabled = false
-interval = 30                  # 秒
+interval = 60                  # 秒
 timeout = 5000                 # 单次测速上限，毫秒
 max_latency = 500              # 等于阈值时仍算健康
 failure_threshold = 2
@@ -29,3 +29,6 @@ cooldown = 0
 margin = 100
 recovery = 3
 retention = 30
+slow_rounds = 3                # 连接保护的连续异常轮数
+recheck_secs = 8               # 连接保护的失败复核间隔
+trial_until = 0                # 由策略页设置的七天对照截止时间，0 表示关闭

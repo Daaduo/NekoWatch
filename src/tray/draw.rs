@@ -67,7 +67,6 @@ pub const RIGHT: u32 = DWRITE_TEXT_ALIGNMENT_TRAILING;
 pub const CENTER: u32 = DWRITE_TEXT_ALIGNMENT_CENTER;
 pub struct Canvas {
     mark: Object<ID2D1Bitmap>,
-    factory: Object<ID2D1Factory>,
     brush: Object<ID2D1SolidColorBrush>,
     target: Object<ID2D1HwndRenderTarget>,
     fonts: HashMap<(u32, bool, u32), Object<IDWriteTextFormat>>,
@@ -142,7 +141,6 @@ impl Canvas {
             })?;
             Ok(Self {
                 mark,
-                factory,
                 brush,
                 target,
                 fonts: HashMap::new(),
@@ -224,58 +222,6 @@ impl Canvas {
                 null_mut(),
             );
         }
-    }
-    // Fill each uninterrupted run separately. Never bridge missing or failed probes.
-    pub fn shade(&self, run: &[(f32, f32)], top: f32, bottom: f32, color: u32) -> Result<()> {
-        if run.len() < 2 || bottom <= top {
-            return Ok(());
-        }
-        let mut a = ink(color);
-        a.a = 0.30;
-        let mut b = a;
-        b.a = 0.01;
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.,
-                color: a,
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.,
-                color: b,
-            },
-        ];
-        let gradient = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: point(0., top),
-            endPoint: point(0., bottom),
-        };
-        unsafe {
-            let coll = Object::<ID2D1GradientStopCollection>::make(|ptr| {
-                self.target.CreateGradientStopCollection(
-                    stops.as_ptr(),
-                    2,
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                    ptr,
-                )
-            })?;
-            let brush = Object::<ID2D1LinearGradientBrush>::make(|ptr| {
-                self.target
-                    .CreateLinearGradientBrush(&gradient, null(), coll.0, ptr)
-            })?;
-            let path =
-                Object::<ID2D1PathGeometry>::make(|ptr| self.factory.CreatePathGeometry(ptr))?;
-            let sink = Object::<ID2D1GeometrySink>::make(|ptr| path.Open(ptr))?;
-            sink.BeginFigure(point(run[0].0, bottom), D2D1_FIGURE_BEGIN_FILLED);
-            for &(x, y) in run {
-                sink.AddLine(point(x, y));
-            }
-            sink.AddLine(point(run[run.len() - 1].0, bottom));
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            ensure!(sink.Close() >= 0, "曲线填充不可用");
-            self.target
-                .FillGeometry(path.0.cast(), brush.0.cast(), null_mut());
-        }
-        Ok(())
     }
     pub fn text(&mut self, r: BoxF, s: &str, size: u32, bold: bool, align: u32, c: u32) {
         if s.is_empty() {

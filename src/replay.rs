@@ -65,3 +65,57 @@ fn replay_legacy_decisions() {
     assert!(n > 0);
     println!("Replay {n} legacy samples, {switches} verified switches, no differences");
 }
+
+// Local verification only. Use the read-only database connection, never start the
+// worker or contact Clash. Only aggregate counters are written to stdout.
+#[test]
+fn compare_local_history_if_requested() {
+    use crate::{
+        config::Config,
+        protection::{Comparison, Trial},
+        store::{Db, now},
+    };
+    let Some(dir) = std::env::var_os("NEKOWATCH_REPLAY_DATA") else {
+        return;
+    };
+    let home = std::path::Path::new(&dir);
+    let mut c = Config::load(home).unwrap();
+    assert!(!c.guard());
+    let end = std::env::var("NEKOWATCH_REPLAY_END")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(now);
+    c.strategy.trial_until = end + 1;
+    let rows = Db::open(home, false)
+        .unwrap()
+        .rows(&c.clash.profile, end - 86400, end, false)
+        .unwrap();
+    let mut trial = Trial::default();
+    let mut totals = Comparison::default();
+    let mut intervals = std::collections::BTreeMap::<u64, usize>::new();
+    let mut skipped = 0;
+    for mut r in rows {
+        if r.sample()
+            && r.kind != "手动测速"
+            && (r.limit != c.monitor.max_latency
+                || !c.names().all(|name| r.values.contains_key(name))
+                || !c.names().any(|name| name == &r.before)
+                || r.reason.contains("锁定")
+                || !r.check.is_empty())
+        {
+            skipped += 1;
+            r.values.clear();
+        }
+        if r.interval > 0 {
+            c.monitor.interval = r.interval;
+        }
+        trial.observe(&c, &mut r);
+        if !r.trial_node.is_empty() {
+            *intervals.entry(r.interval).or_default() += 1;
+        }
+        totals.observe(&r);
+    }
+    assert!(totals.n > 0);
+    println!("History intervals={intervals:?}, skipped={skipped} end={end}");
+    println!("Comparison {}", serde_json::to_string(&totals).unwrap());
+}

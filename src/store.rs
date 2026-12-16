@@ -25,6 +25,12 @@ pub struct Record {
     pub interval: u64,
     pub bad: u32,
     pub policy: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub trial_node: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub trial_to: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub check: String,
     pub profile: String,
 }
 impl Record {
@@ -33,6 +39,24 @@ impl Record {
     }
     pub fn sample(&self) -> bool {
         !self.values.is_empty() && self.kind != "手动切换"
+    }
+    pub fn regular(&self) -> bool {
+        self.sample() && self.kind != "手动测速" && self.check.is_empty()
+    }
+    // Only credit time bounded by two observations. A missed cycle, clock
+    // regression or sleep breaks the segment instead of filling it in.
+    pub fn elapsed_since(&self, previous: i64) -> Option<i64> {
+        let dt = self.at.checked_sub(previous)?;
+        let slack = (self.interval * 65 / 100).min(20);
+        (dt > 0 && dt as u64 <= self.interval + slack).then_some(dt)
+    }
+    pub fn shared_bad(&self) -> usize {
+        let bad = |x: &u32| *x == 0 || *x > self.limit;
+        if self.values.get(&self.before).is_some_and(bad) {
+            self.values.values().filter(|v| bad(v)).count()
+        } else {
+            0
+        }
     }
     pub fn new(cfg: &Config, kind: &str, why: &str) -> Self {
         Self {
@@ -223,7 +247,7 @@ impl Db {
         };
         self.exec("INSERT OR IGNORE INTO history(at,profile,category,data,origin) VALUES(?,?,?,?,nullif(?,''))",
        &[&r.at.to_string(),&r.profile,k,&serde_json::to_string(r)?,key])?;
-        if r.sample() {
+        if r.regular() {
             for (n, v) in &r.values {
                 self.exec("INSERT INTO hourly VALUES(?,?,?,1,?,?,?) ON CONFLICT(profile,hour,node) DO UPDATE SET probes=probes+1,good=good+excluded.good,valid=valid+excluded.valid,total=total+excluded.total",
                 &[&r.profile,&(r.at/3600*3600).to_string(),n,if *v>0 && *v<=r.limit {"1"}else{"0"},if *v>0{"1"}else{"0"},&v.to_string()])?;
@@ -245,11 +269,11 @@ impl Db {
             c,
             "策略生效",
             &format!(
-                "{} · {} 秒 · {} ms · 连续 {} 轮",
+                "{} · {} 秒 · {} ms · {}",
                 c.strategy.mode.title(),
                 c.monitor.interval,
                 c.monitor.max_latency,
-                c.monitor.failure_threshold
+                c.condition()
             ),
         );
         record.reason += &format!(

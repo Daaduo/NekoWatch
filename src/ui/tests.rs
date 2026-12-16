@@ -97,6 +97,32 @@ impl Harness {
     }
 }
 #[test]
+fn timed_lock_menu_submits_only_one_request() {
+    let mut h = Harness::new(vec2(930., 630.));
+    h.click("定时锁定");
+    h.click("锁定 30 分钟");
+    assert!(
+        h.cmds
+            .try_iter()
+            .any(|m| matches!(m, Cmd::Call(Request::LockFor(30))))
+    );
+    h.no_command();
+}
+#[test]
+fn guard_and_week_are_drafts_until_saved() {
+    let mut h = Harness::new(vec2(930., 630.));
+    h.click("策略");
+    h.click("开始七天对照");
+    assert!(h.app.draft.strategy.trial_until > now() + 604700);
+    assert_eq!(h.app.cfg.strategy.trial_until, 0);
+    h.click("停止对照");
+    h.click("稳定优先");
+    h.click("连接保护");
+    assert!(h.app.draft.guard() && !h.app.cfg.guard());
+    assert_eq!(h.app.draft.strategy.trial_until, 0);
+    h.no_command();
+}
+#[test]
 fn all_pages_in_narrow_and_normal_windows() {
     for size in [vec2(930., 630.), vec2(1250., 830.)] {
         let mut h = Harness::new(size);
@@ -124,10 +150,11 @@ fn all_pages_in_narrow_and_normal_windows() {
         assert_eq!(h.app.range, 0);
         h.click("记录");
         assert_eq!(h.app.page, 3);
-        h.click("已确认");
+        h.click("未覆盖");
         assert!(h.app.selected.is_some());
         h.click("关闭");
         h.click("策略");
+        h.click("稳定优先");
         h.click("最低延迟");
         assert_eq!(h.app.draft.strategy.mode, Mode::Fastest);
         assert_eq!(h.app.cfg.strategy.mode, Mode::Stable);
@@ -154,7 +181,7 @@ fn controls_emit_only_the_requested_action() {
     assert!(matches!(h.cmds.try_recv(), Ok(Cmd::Call(Request::Measure))));
     h.no_command();
     h.app.busy = false;
-    h.click("锁定节点");
+    h.click("锁定 美国 2");
     assert!(matches!(
         h.cmds.try_recv(),
         Ok(Cmd::Call(Request::Lock(true)))
@@ -187,6 +214,7 @@ fn switching_and_saving_require_confirmation() {
     h.click("取消");
     h.no_command();
     h.click("策略");
+    h.click("稳定优先");
     h.click("综合评分");
     h.click("保存并应用");
     assert!(matches!(h.app.confirm, Some(Request::Save { .. })));
@@ -255,6 +283,7 @@ fn missing_or_timed_out_probes_have_no_latency_delta() {
 fn closing_a_dirty_window_preserves_draft_until_confirmed() {
     let mut h = Harness::new(vec2(930., 630.));
     h.click("策略");
+    h.click("稳定优先");
     h.click("最低延迟");
     let mut input = RawInput::default();
     input
@@ -275,4 +304,17 @@ fn closing_a_dirty_window_preserves_draft_until_confirmed() {
     h.click("放弃并关闭");
     assert_eq!(h.app.cfg, h.app.draft);
     h.no_command();
+}
+
+#[test]
+fn inspecting_a_different_node_preserves_lock_target_until_ack() {
+    let mut h = Harness::new(vec2(930., 630.));
+    h.click("美国 1");
+    h.click("锁定 美国 2");
+    assert!(h.app.locking && !h.app.state.locked);
+    assert!(matches!(
+        h.cmds.try_recv(),
+        Ok(Cmd::Call(Request::Lock(true)))
+    ));
+    assert!(h.frame(vec![]).iter().any(|(x, _)| x == "正在锁定…"));
 }

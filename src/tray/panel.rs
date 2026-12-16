@@ -1,5 +1,5 @@
 use super::{draw::*, status::*, *};
-use clash_node_watch::display::{node_index, rate, stats};
+use clash_node_watch::display::{rate, stats};
 use clash_node_watch::store::{dt, now};
 use std::time::Instant;
 use windows_sys::Win32::{
@@ -23,7 +23,7 @@ pub const REPOSITION: u32 = WM_APP + 59;
 pub const DISMISS: u32 = WM_APP + 60;
 pub const LEAVE: u32 = WM_APP + 61;
 const WIDTH: f32 = 392.;
-const HEADER: f32 = 230.;
+const HEADER: f32 = 176.;
 const ROW: f32 = 40.;
 const FOOT: f32 = 111.;
 const GROUP: f32 = 27.;
@@ -32,6 +32,7 @@ enum Mode {
     #[default]
     List,
     Tools,
+    Locks,
     Quit,
     Detail {
         from: String,
@@ -59,6 +60,8 @@ pub enum Action {
     Close,
     Measure,
     Lock(bool),
+    LockMenu,
+    LockFor(u32),
     Pause(bool),
     Node(String),
     Confirm,
@@ -174,7 +177,7 @@ fn placement(area: RECT, at: POINT, scale: f32, n: usize) -> (i32, i32, u32, u32
         .min((ah - 18) as f32 / (HEADER + FOOT + 2. * GROUP + 3. * ROW))
         .max(0.5);
     let space = ((ah - 18) as f32 / scale - HEADER - FOOT - 2. * GROUP) / ROW;
-    let cap = n.clamp(1, (space.floor() as usize).clamp(3, 6));
+    let cap = n.clamp(3, (space.floor() as usize).clamp(3, 6));
     let w = (WIDTH * scale).round() as i32;
     let h = ((HEADER + FOOT + 2. * GROUP + cap as f32 * ROW) * scale).round() as i32;
     let minx = area.left + 8;
@@ -277,7 +280,7 @@ impl Panel {
         if blur && self.pinned {
             self.hover = None;
             self.keyboard = false;
-            if matches!(self.mode, Mode::Detail { .. } | Mode::Quit) {
+            if matches!(self.mode, Mode::Detail { .. } | Mode::Quit | Mode::Locks) {
                 self.mode = Mode::List;
             }
             return;
@@ -517,8 +520,9 @@ impl Panel {
         self.cursor = None;
         let v = &s.snapshot;
         let cmd = match a {
-            Action::Cancel | Action::More | Action::AskExit => {
+            Action::Cancel | Action::More | Action::AskExit | Action::LockMenu => {
                 self.mode = match a {
+                    Action::LockMenu => Mode::Locks,
                     Action::More => Mode::Tools,
                     Action::AskExit => Mode::Quit,
                     _ if self.mode == Mode::Quit => Mode::Tools,
@@ -580,11 +584,19 @@ impl Panel {
             }
             Action::Pause(p) => Request::Pause(p),
             Action::Lock(l) => Request::Lock(l),
+            Action::LockFor(m) => Request::LockFor(m),
             Action::Measure => Request::Measure,
             _ => return,
         };
+        if self.mode == Mode::Locks {
+            self.mode = Mode::List;
+            self.hover = None;
+        }
+        let locking = cmd.locks();
         if !ctrl.submit(cmd) {
             self.message("正在处理上一项操作".into(), false);
+        } else if locking {
+            self.message(format!("正在锁定 {}，等待后台确认", v.current), true);
         }
     }
 }

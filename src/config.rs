@@ -19,6 +19,7 @@ pub struct Config {
 pub enum Mode {
     #[default]
     Stable,
+    Guard,
     Fastest,
     Failover,
     Primary,
@@ -28,6 +29,7 @@ impl Mode {
     pub fn title(self) -> &'static str {
         match self {
             Self::Stable => "稳定优先",
+            Self::Guard => "连接保护",
             Self::Fastest => "最低延迟",
             Self::Failover => "故障转移",
             Self::Primary => "主备回切",
@@ -39,6 +41,9 @@ impl Mode {
 #[serde(default, deny_unknown_fields)]
 pub struct Strategy {
     pub mode: Mode,
+    pub slow_rounds: u32,
+    pub recheck_secs: u64,
+    pub trial_until: i64,
     pub cooldown: u64,
     pub margin: u32,
     pub recovery: u32,
@@ -48,6 +53,9 @@ impl Default for Strategy {
     fn default() -> Self {
         Self {
             mode: Mode::Stable,
+            slow_rounds: 3,
+            recheck_secs: 8,
+            trial_until: 0,
             cooldown: 0,
             margin: 100,
             recovery: 3,
@@ -109,10 +117,14 @@ impl Config {
         let s = &cfg.strategy;
         ensure!(
             s.cooldown <= 86400
+                && (2..=20).contains(&s.slow_rounds)
+                && (5..=10).contains(&s.recheck_secs)
+                && s.trial_until >= 0
+                && (s.trial_until == 0 || s.mode != Mode::Guard)
                 && s.margin <= 30000
                 && (1..=100).contains(&s.recovery)
                 && (1..=365).contains(&s.retention),
-            "请检查冷却、改善幅度、恢复轮次和保留天数"
+            "请检查复核秒数、异常轮次、对照期限、冷却、改善幅度、恢复轮次和保留天数"
         );
         let m = &cfg.monitor;
         ensure!(
@@ -125,6 +137,12 @@ impl Config {
             "配置错误，检查时间、延迟阈值与连续次数"
         );
         ensure!(cfg.clash.group == "节点选择", "仅允许控制「节点选择」");
+        if s.mode == Mode::Guard {
+            ensure!(
+                m.failure_threshold >= 2 && m.failure_threshold <= s.slow_rounds,
+                "连接保护需要至少两轮失败，且失败轮数不能超过异常轮数"
+            );
+        }
         ensure!(
             !cfg.clash.profile.is_empty()
                 && cfg
@@ -179,6 +197,31 @@ impl Config {
     pub fn names(&self) -> impl Iterator<Item = &String> {
         self.nodes.primary.iter().chain(&self.nodes.backup)
     }
+    pub fn guard(&self) -> bool {
+        self.strategy.mode == Mode::Guard
+    }
+    pub fn protection(&self) -> Self {
+        let mut c = self.clone();
+        c.strategy.mode = Mode::Guard;
+        c.monitor.failure_threshold = 2;
+        c.strategy.slow_rounds = 3;
+        c.strategy.recheck_secs = 8;
+        c.strategy.cooldown = 300;
+        c.strategy.trial_until = 0;
+        c
+    }
+    pub fn condition(&self) -> String {
+        if self.guard() {
+            format!(
+                "失败 {} 轮 / 异常 {} 轮",
+                self.monitor.failure_threshold, self.strategy.slow_rounds
+            )
+        } else if self.strategy.mode == Mode::Failover {
+            format!("连续失败 {} 轮", self.monitor.failure_threshold)
+        } else {
+            format!("连续异常 {} 轮", self.monitor.failure_threshold)
+        }
+    }
 }
 
 pub fn defaults() -> Config {
@@ -202,7 +245,7 @@ mod tests {
                 c.monitor.max_latency,
                 c.monitor.failure_threshold
             ),
-            (30, 500, 2)
+            (60, 500, 2)
         );
     }
     #[test]
@@ -212,7 +255,7 @@ mod tests {
             ("节点选择", "OpenAI"),
             ("美国 3", "美国 2"),
             ("timeout = 5000", "timeout = 0"),
-            ("interval = 30", "interval = 1"),
+            ("interval = 60", "interval = 1"),
             ("max_latency", "max_latncy"),
             ("https://", "http://"),
         ] {

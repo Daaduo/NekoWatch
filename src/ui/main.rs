@@ -3,6 +3,7 @@ mod dashboard;
 mod data;
 mod manage;
 mod overview;
+mod protection;
 mod setup;
 mod style;
 #[cfg(test)]
@@ -193,6 +194,7 @@ struct App {
     state: Snapshot,
     connected: bool,
     busy: bool,
+    locking: bool,
     problem: String,
     db_problem: String,
     toast: Option<(String, i64, bool)>,
@@ -275,6 +277,7 @@ impl App {
             state: Snapshot::default(),
             connected: false,
             busy: false,
+            locking: false,
             problem: String::new(),
             db_problem: String::new(),
             toast: None,
@@ -309,6 +312,7 @@ impl App {
         if self.preview || self.capture || self.busy || !self.connected {
             return;
         }
+        self.locking = req.locks();
         self.busy = true;
         let _ = self.tx.send(Cmd::Call(req));
     }
@@ -346,10 +350,12 @@ impl App {
                 Update::Problem(msg) => {
                     self.connected = false;
                     self.busy = false;
+                    self.locking = false;
                     self.problem = msg;
                 }
                 Update::Message(ok, msg) => {
                     self.busy = false;
+                    self.locking = false;
                     self.notify(msg, ok);
                 }
                 Update::Data(rows, events) => {
@@ -376,6 +382,22 @@ impl App {
     fn screen(&mut self, page: usize) {
         if self.page != page {
             self.page = page;
+            if page == 2 {
+                let alt = self
+                    .cfg
+                    .names()
+                    .find(|n| **n == self.state.recommendation)
+                    .or_else(|| self.cfg.names().find(|n| **n != self.state.current));
+                self.hidden = self
+                    .cfg
+                    .names()
+                    .filter(|n| **n != self.state.current && Some(*n) != alt)
+                    .cloned()
+                    .collect();
+            } else if page == 0 {
+                self.hidden.clear();
+                self.compare = false;
+            }
             self.find.clear();
             self.period = 0;
             self.drag = None;
@@ -492,7 +514,7 @@ impl App {
         let slim = ctx.screen_rect().width() < 1100.;
         self.titlebar(ctx);
         SidePanel::left("nav")
-            .exact_width(if slim { 68. } else { 78. })
+            .exact_width(if slim { 114. } else { 146. })
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -501,16 +523,13 @@ impl App {
                     .inner_margin(Margin::symmetric(if slim { 7 } else { 9 }, 16)),
             )
             .show(ctx, |ui| {
-                let h = if ui.available_height() < 650. {
-                    54.
-                } else {
-                    61.
-                };
+                let h = 40.;
                 let r = ui.max_rect();
-                let p = ui.painter();
-                if !self.dark {
-                    gradient(p, r.expand2(vec2(9., 15.)), c.nav, c.tint);
-                }
+                ui.painter().vline(
+                    r.right() + if slim { 6. } else { 8. },
+                    r.expand(16.).y_range(),
+                    (1., c.border),
+                );
                 let names = ["总览", "节点", "分析", "记录", "策略", "设置"];
                 for (i, short) in names.iter().enumerate() {
                     if i == 4 {
@@ -524,27 +543,19 @@ impl App {
                     let on = i == self.page;
                     let color = if on { c.blue } else { c.muted };
                     if on || res.hovered() || res.has_focus() {
-                        p.rect_filled(
-                            a,
-                            11,
-                            if on {
-                                if self.dark { c.tint } else { c.surface }
-                            } else {
-                                c.soft
-                            },
-                        );
+                        p.rect_filled(a, 5, if on { c.tint } else { c.soft });
                     }
                     if res.has_focus() {
-                        p.rect_stroke(a, 11, (1., c.blue), StrokeKind::Inside);
+                        p.rect_stroke(a, 5, (1., c.blue), StrokeKind::Inside);
                     }
-                    icon(p, a.center() - vec2(0., 10.), i, color);
+                    icon(p, a.left_center() + vec2(22., 0.), i, color);
                     text(
                         p,
-                        a.center().x,
-                        a.center().y + 12.,
-                        Align2::CENTER_CENTER,
+                        a.left() + 44.,
+                        a.center().y,
+                        Align2::LEFT_CENTER,
                         short,
-                        12.5,
+                        14.,
                         color,
                     );
                     if matches!(i, 1 | 4 | 5) && self.draft != self.cfg {
@@ -559,9 +570,6 @@ impl App {
                     }
                 }
             });
-        if self.page == 0 {
-            self.monitor_panel(ctx);
-        }
     }
     fn header(&mut self, ui: &mut Ui) {
         let c = self.c;
@@ -570,16 +578,25 @@ impl App {
                 let name = self.observed().to_owned();
                 let active = name == self.state.current;
                 let w = (ui.available_width() - if active { 398. } else { 460. }).clamp(85., 380.);
-                let galley = ui.painter().layout_no_wrap(name.clone(), font(25.), c.text);
+                let galley = ui.painter().layout_no_wrap(name.clone(), font(21.), c.text);
                 ui.add_sized(
                     vec2(w.min(galley.size().x + 3.), 35.),
-                    Label::new(RichText::new(&name).font(font(25.)))
+                    Label::new(RichText::new(&name).font(font(21.)))
                         .truncate()
                         .halign(Align::Min),
                 )
                 .on_hover_text(&name);
                 if active {
-                    tag(ui, c, "正在使用", c.ok);
+                    tag(
+                        ui,
+                        c,
+                        if self.stale() {
+                            "上次在用"
+                        } else {
+                            "当前在用"
+                        },
+                        c.muted,
+                    );
                 } else {
                     tag(ui, c, "查看中", c.blue);
                     if segment(ui, c, "跟随当前", false) {
@@ -588,7 +605,7 @@ impl App {
                     }
                 }
             } else {
-                ui.label(RichText::new(PAGES[self.page]).font(font(23.)));
+                ui.label(RichText::new(PAGES[self.page]).font(font(20.)));
                 if matches!(self.page, 1 | 4 | 5) && self.cfg != self.draft {
                     tag(ui, c, "未保存", c.warn);
                 }
@@ -599,12 +616,12 @@ impl App {
                         if button(
                             ui,
                             c,
-                            if self.busy {
+                            if self.busy && !self.locking {
                                 "处理中…"
                             } else {
                                 "立即测速"
                             },
-                            true,
+                            false,
                         ) {
                             self.submit(Request::Measure);
                         }
@@ -622,17 +639,29 @@ impl App {
                         {
                             self.submit(Request::Pause(!self.state.paused));
                         }
-                        if button(
-                            ui,
-                            c,
-                            if self.state.locked {
-                                "解除锁定"
-                            } else {
-                                "锁定节点"
-                            },
-                            false,
-                        ) {
-                            self.submit(Request::Lock(!self.state.locked));
+                        let name = &self.state.current;
+                        let short = if name.chars().count() > 12 {
+                            format!("{}…", name.chars().take(11).collect::<String>())
+                        } else {
+                            name.clone()
+                        };
+                        let label = if self.locking {
+                            "正在锁定…".to_owned()
+                        } else if self.state.locked {
+                            "解除锁定".into()
+                        } else {
+                            format!("锁定 {short}")
+                        };
+                        let unlock = self.state.locked;
+                        if ui
+                            .add_enabled(
+                                unlock || !name.is_empty(),
+                                Button::new(label).min_size(vec2(95., 34.)).fill(c.surface),
+                            )
+                            .on_hover_text(format!("在用节点 {name} · 锁定至后台退出"))
+                            .clicked()
+                        {
+                            self.submit(Request::Lock(!unlock));
                         }
                     }
                 });
@@ -699,11 +728,11 @@ impl App {
                         Request::Save { new, .. } => {
                             heading(ui, c, 4, "确认应用监测策略");
                             ui.label(format!(
-                                "{}   ·   每 {} 秒   ·   {} ms   ·   连续 {} 轮",
+                                "{}   ·   每 {} 秒   ·   {} ms   ·   {}",
                                 new.strategy.mode.title(),
                                 new.monitor.interval,
                                 new.monitor.max_latency,
-                                new.monitor.failure_threshold
+                                new.condition()
                             ));
                             ui.label(
                                 format!(
@@ -713,6 +742,20 @@ impl App {
                                 )
                                 .replace("\\n", "\n"),
                             );
+                            if new.guard() {
+                                ui.label(format!(
+                                    "失败后 {} 秒复核，切后 5 秒复核，冷却 {} 秒。",
+                                    new.strategy.recheck_secs, new.strategy.cooldown
+                                ));
+                            } else if new.strategy.trial_until > now() {
+                                ui.label(format!(
+                                    "仅对照至 {}，真实切换仍由「{}」执行。",
+                                    dt(new.strategy.trial_until, "%m-%d %H:%M"),
+                                    new.strategy.mode.title()
+                                ));
+                            } else if self.cfg.strategy.trial_until > now() {
+                                ui.label("将停止七天对照，已记录的样本仍按保留期存储。");
+                            }
                             if new.strategy.retention < self.cfg.strategy.retention {
                                 ui.colored_label(
                                     c.warn,
@@ -725,12 +768,27 @@ impl App {
                             if !new.monitor.enabled {
                                 ui.colored_label(c.warn, "自动监测将停用");
                             }
+                            if new.guard() {
+                                guide(ui, c, "保存后启用连接保护，由新策略实际选路。")
+                            } else if new.strategy.trial_until > now() {
+                                guide(ui, c, "原策略负责选路，连接保护只观察，不额外测速。")
+                            }
                             guide(ui, c, "只更新本机监测配置，保存后重新累计异常次数。");
                         }
                         Request::Switch { from, to } => {
                             heading(ui, c, 3, "确认手动切换");
                             ui.label(format!("节点选择      {from}    →    {to}"));
-                            guide(ui, c, "仅影响该策略组的新连接，OpenAI 设置保持原样。");
+                            guide(
+                                ui,
+                                c,
+                                match self.state.follows_group {
+                                    Some(true) => "OpenAI 当前跟随此组，新连接也可能换线。",
+                                    Some(false) => {
+                                        "OpenAI 选择链目前独立。已有连接不会被强制断开。"
+                                    }
+                                    None => "OpenAI 选择链待确认。切换会影响经过该组的新连接。",
+                                },
+                            );
                         }
                         _ => {}
                     }
@@ -837,12 +895,31 @@ impl App {
                 }
                 15 => {
                     self.screen(4);
-                    self.draft.strategy.mode = Mode::Fastest;
+                    self.draft = self.cfg.protection();
                     self.run_simulation();
                 }
                 16 => {
                     self.draft = self.cfg.clone();
                     self.screen(5);
+                }
+                17 if self.preview => {
+                    // Capture an offline example from the preview samples only.
+                    self.screen(4);
+                    self.cfg.strategy.trial_until =
+                        now() + clash_node_watch::protection::WEEK - 86400;
+                    self.draft = self.cfg.clone();
+                    let mut trial = clash_node_watch::protection::Trial::default();
+                    let mut stats = clash_node_watch::protection::Comparison::default();
+                    for row in self
+                        .history
+                        .iter()
+                        .filter(|x| x.sample() && x.kind != "手动测速")
+                    {
+                        let mut sample = row.clone();
+                        trial.observe(&self.cfg, &mut sample);
+                        stats.observe(&sample);
+                    }
+                    self.state.comparison = stats;
                 }
                 _ => ctx.send_viewport_cmd(ViewportCommand::Close),
             }
@@ -931,6 +1008,8 @@ impl App {
                 let mut scroll = ScrollArea::vertical();
                 if self.capture && self.shot == 16 {
                     scroll = scroll.vertical_scroll_offset(380.0);
+                } else if self.capture && self.shot == 17 {
+                    scroll = scroll.vertical_scroll_offset(315.);
                 }
                 scroll
                     .id_salt(("page", self.page))

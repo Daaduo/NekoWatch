@@ -12,6 +12,9 @@ pub type Samples = BTreeMap<String, u32>;
 pub struct Policy {
     previous: Option<(String, Duration)>,
     pub bad: u32,
+    pub failed: u32,
+    pub limit: u32,
+    moves: VecDeque<(Duration, String)>,
     changed: Option<Duration>,
     better: Option<(String, u32)>,
     recent: BTreeMap<String, VecDeque<u32>>,
@@ -28,6 +31,67 @@ pub enum Action {
 }
 
 impl Policy {
+    pub fn clear_streak(&mut self) {
+        self.bad = 0;
+        self.failed = 0;
+        self.better = None;
+        self.reason.clear();
+    }
+    pub fn ratings(&self, c: &Config) -> crate::protection::Ratings {
+        self.recent
+            .iter()
+            .filter(|(_, q)| !q.is_empty())
+            .map(|(n, q)| {
+                (
+                    n.clone(),
+                    crate::protection::rating(q, c.monitor.max_latency),
+                )
+            })
+            .collect()
+    }
+    // Explanatory only. Rank the remaining eligible nodes using the same
+    // criterion as the active strategy, without altering the decision state.
+    pub fn selection_note(&self, c: &Config, from: &str, to: &str, v: &Samples) -> String {
+        let others: Vec<_> = c
+            .names()
+            .filter(|n| {
+                n.as_str() != from
+                    && n.as_str() != to
+                    && v.get(*n)
+                        .is_some_and(|&x| x > 0 && x <= c.monitor.max_latency)
+            })
+            .collect();
+        let scores = if c.guard() {
+            self.ratings(c)
+        } else {
+            Default::default()
+        };
+        let runner = others.iter().min_by_key(|n| {
+            let backup = !c.nodes.primary.contains(**n);
+            let ms = u64::from(v[**n]);
+            match c.strategy.mode {
+                Mode::Guard => (
+                    backup,
+                    100 - u64::from(scores.get(**n).copied().unwrap_or(0)),
+                    ms,
+                ),
+                Mode::Score => (false, self.cost(n, c), 0),
+                Mode::Fastest => (false, ms, 0),
+                _ => (backup, ms, 0),
+            }
+        });
+        let tier = if c.nodes.primary.iter().any(|n| n == to) {
+            "优先"
+        } else {
+            "备用"
+        };
+        let count = self.recent.get(to).map_or(0, VecDeque::len);
+        format!(
+            "{} · {tier}组 · 目标近 {count} 轮 · 次选 {}",
+            c.strategy.mode.title(),
+            runner.map_or("无", |n| n.as_str())
+        )
+    }
     fn cost(&self, n: &str, c: &Config) -> u64 {
         let Some(q) = self.recent.get(n) else {
             return u64::MAX;
@@ -53,6 +117,16 @@ impl Policy {
         current: &str,
         samples: &Samples,
         now: Duration,
+    ) -> Action {
+        self.evaluate(cfg, current, samples, now, false)
+    }
+    pub fn evaluate(
+        &mut self,
+        cfg: &Config,
+        current: &str,
+        samples: &Samples,
+        now: Duration,
+        rapid: bool,
     ) -> Action {
         if !cfg.names().any(|n| n == current) || !samples.contains_key(current) {
             *self = Self::default();
@@ -83,6 +157,67 @@ impl Policy {
         let ok = |n: &str| samples.get(n).is_some_and(|&v| v > 0 && v <= m.max_latency);
         let s = &cfg.strategy;
         let failed = samples[current] == 0;
+        self.limit = m.failure_threshold;
+        if cfg.guard() {
+            self.moves
+                .retain(|(at, _)| now.saturating_sub(*at) < Duration::from_secs(600));
+            let frequent = self.moves.len() >= 2;
+            self.limit = s.slow_rounds + u32::from(frequent);
+            if ok(current) {
+                self.clear_streak();
+                return Action::Keep;
+            }
+            self.failed = if failed {
+                (self.failed + 1).min(m.failure_threshold)
+            } else {
+                0
+            };
+            // An immediate follow-up must not turn one short congestion spike
+            // into several regular high-latency observations.
+            if !rapid || failed || self.bad == 0 {
+                self.bad = (self.bad + 1).min(s.slow_rounds + 1);
+            }
+            self.limit = self.limit.max(self.bad);
+            let outage = self.failed >= m.failure_threshold;
+            self.reason = if failed {
+                format!("连续失败 {}/{} 轮", self.failed, m.failure_threshold)
+            } else {
+                format!(
+                    "当前 {} ms · 异常 {}/{} 轮",
+                    samples[current], self.bad, self.limit
+                )
+            };
+            if !outage && self.bad < self.limit {
+                return Action::Wait(self.bad);
+            }
+            if !outage
+                && self
+                    .changed
+                    .is_some_and(|at| now.saturating_sub(at) < Duration::from_secs(s.cooldown))
+            {
+                self.reason = "切换冷却中，连续失败可提前恢复".into();
+                return Action::Keep;
+            }
+            let scores = self.ratings(cfg);
+            let Some(target) = crate::protection::suggest(cfg, current, samples, &scores) else {
+                return Action::NoCandidate;
+            };
+            if !outage
+                && self.moves.back().is_some_and(|(_, from)| *from == target)
+                && self.bad <= s.slow_rounds
+            {
+                self.limit = s.slow_rounds + 1;
+                self.reason = "短时间内可能换回，增加一轮观察".into();
+                return Action::Wait(self.bad);
+            }
+            self.reason = format!("{} · 候选 {} 分", self.reason, scores[&target]);
+            self.moves.push_back((now, current.to_owned()));
+            self.previous = Some((target.clone(), now));
+            self.changed = Some(now);
+            self.failed = 0;
+            self.bad = 0;
+            return Action::Switch(target);
+        }
         let need = failed || (s.mode != Mode::Failover && !ok(current));
         let good = |n: &&String| n.as_str() != current && ok(n);
         let by_tier = || {

@@ -21,23 +21,6 @@ fn number<T: egui::emath::Numeric>(
             14.,
             c.text,
         );
-        ui.spacing_mut().slider_width = (ui.available_width() - 170.).clamp(65., 218.);
-        let log = range.end().to_f64() > 500.;
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 19.;
-            ui.spacing_mut().slider_rail_height = 5.;
-            let w = &mut ui.visuals_mut().widgets;
-            for e in [&mut w.inactive, &mut w.hovered, &mut w.active] {
-                e.bg_fill = c.border;
-                e.fg_stroke = Stroke::new(2_f32, c.blue);
-            }
-            ui.add(
-                Slider::new(v, range.clone())
-                    .logarithmic(log)
-                    .trailing_fill(true)
-                    .show_value(false),
-            );
-        });
         ui.add_sized([100., 31.], DragValue::new(v).range(range).speed(1.));
         small(ui, c, unit);
     });
@@ -126,7 +109,9 @@ impl App {
                     }
                 }
                 ui.separator();
-                for (i, t) in ["名单顺序", "延迟优先", "达标率优先"].iter().enumerate()
+                for (i, t) in ["名单顺序", "延迟优先", "达标率优先", "稳定评分"]
+                    .iter()
+                    .enumerate()
                 {
                     if segment(ui, c, t, self.node_sort == i) {
                         self.node_sort = i;
@@ -155,7 +140,7 @@ impl App {
             c.card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    dot(ui, if idx == 0 { c.blue } else { c.ok });
+                    ui.add_space(2.);
                     title(
                         ui,
                         if idx == 0 {
@@ -203,6 +188,7 @@ impl App {
                         })
                         .collect();
                     match self.node_sort {
+                        3 => items.sort_by_key(|v|(std::cmp::Reverse(self.state.quality.get(v.1).copied()),v.2)),
                         1 => items.sort_by_key(|v| v.2),
                         2 => items.sort_by(|a, b| {
                             let sa = &a.3;
@@ -249,9 +235,9 @@ impl App {
                         let active = n == &self.state.current;
                         let tracked = self.state.available.contains(n);
                         let board = Frame::new()
-                            .inner_margin(Margin::symmetric(12, 9))
-                            .fill(if active { c.tint } else { c.soft })
-                            .corner_radius(7)
+                            .inner_margin(Margin::symmetric(12, 5))
+                            .fill(if active { c.soft } else { c.bg })
+                            .corner_radius(4)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
@@ -272,8 +258,7 @@ impl App {
                                     if manual_order {
                                         res.on_hover_cursor(CursorIcon::Grab);
                                     }
-                                    let color = c.node(n);
-                                    dot(ui, color);
+
                                     let (name_area, name) = ui.allocate_exact_size(
                                         vec2(
                                             if ui.available_width() > 800. {
@@ -299,19 +284,8 @@ impl App {
                                     {
                                         self.node_detail = Some(n.clone());
                                     }
-                                    let rows = self.recent_samples();
-                                    let (rr, _) = ui.allocate_exact_size(
-                                        vec2(
-                                            if ui.available_width() > 720. {
-                                                142.
-                                            } else {
-                                                85.
-                                            },
-                                            32.,
-                                        ),
-                                        Sense::hover(),
-                                    );
-                                    dashboard::spark(ui.painter(), rr, rows, n, color);
+                                    let bad=stats.count-stats.good;
+                                    ui.add_sized([99.,31.],Label::new(RichText::new(format!("1h 异常 {bad}")).color(if bad>0{c.warn}else{c.muted})));
                                     let measured = self.state.last.as_ref();
                                     let ms = measured.and_then(|r| r.values.get(n).copied());
                                     let val = measured.map_or("—".to_owned(), |r| latency(r, n));
@@ -326,7 +300,12 @@ impl App {
                                             .truncate(),
                                     )
                                     .on_hover_text(val);
-                                    if ui.available_width() > 545. {
+                                    if let Some(score)=self.state.quality.get(n) {
+                                        let best=self.state.recommendation==*n && !self.stale() && !self.state.paused;
+                                        let label=if best{format!("优选 {score}")}else{format!("{score} 分")};
+                                        ui.label(RichText::new(label).color(if best{c.blue}else{c.muted})).on_hover_text("本次测速与最近最多 9 轮自动采样的稳定评分。分数越高越稳定，优选仅供参考。");
+                                    }
+                                    if ui.available_width() > 486. {
                                         small(
                                             ui,
                                             c,
@@ -441,7 +420,7 @@ impl App {
                         r.shrink(10.),
                         self.recent_samples(),
                         &n,
-                        c.node(&n),
+                        c.blue,
                     );
                     small(ui, c, "近 15 分钟趋势");
                     rule(ui, c);
@@ -520,6 +499,7 @@ impl App {
     pub fn records(&mut self, ui: &mut Ui) {
         let c = self.c;
         let rows = self.events.clone();
+        self.switch_outcomes(ui);
 
         c.card().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -591,11 +571,11 @@ impl App {
                     let mean = gains.iter().sum::<i64>() as f64 / gains.len() as f64;
                     ui.label(
                         RichText::new(format!(
-                            "平均{} {:.0} ms",
+                            "切换当轮平均{} {:.0} ms",
                             if mean >= 0. { "降低" } else { "升高" },
                             mean.abs()
                         ))
-                        .color(if mean >= 0. { c.ok } else { c.warn }),
+                        .color(if mean >= 0. { c.muted } else { c.warn }),
                     )
                     .on_hover_text(format!(
                         "仅统计切换前后都有有效延迟的 {} 条记录",
@@ -609,7 +589,7 @@ impl App {
                 .take(12)
                 .copied()
                 .collect();
-            if let Some(r) = dashboard::event_list(ui, c, &page, false) {
+            if let Some(r) = dashboard::event_list(ui, c, &page, false, &self.history) {
                 self.selected = Some(r);
             }
             rule(ui, c);
@@ -669,11 +649,16 @@ impl App {
                     if !r.before.is_empty() {
                         row_label(ui, c, "选路", format!("{}   →   {}", r.before, r.current));
                     }
+                    if r.switched() {
+                        row_label(ui, c, "命令回读", "已确认");
+                    } else if r.kind == "切换未确认" {
+                        row_label(ui, c, "命令回读", "未确认，未计入已切换");
+                    }
                     if let Some(g) = dashboard::delta(&r) {
                         row_label(
                             ui,
                             c,
-                            "延迟变化",
+                            "切换当轮",
                             format!(
                                 "{}  →  {}    ·    {} {} ms",
                                 latency(&r, &r.before),
@@ -684,10 +669,28 @@ impl App {
                         );
                     }
                     guide(ui, c, &r.reason);
+                    if !r.check.is_empty() {
+                        small(ui, c, format!("本轮类型   {}", r.check));
+                    }
+                    if !r.trial_node.is_empty() {
+                        let action = if r.trial_to.is_empty() {
+                            "保持".into()
+                        } else {
+                            format!("建议切至 {}", r.trial_to)
+                        };
+                        small(
+                            ui,
+                            c,
+                            format!("连接保护模拟   {}  ·  {action}", r.trial_node),
+                        );
+                    }
+                    if r.switched() {
+                        self.followup_rows(ui, &r);
+                    }
                     if !r.values.is_empty() {
                         ui.separator();
                         ScrollArea::vertical()
-                            .max_height(254.)
+                            .max_height((ui.ctx().screen_rect().height() - 460.).clamp(96., 254.))
                             .id_salt("event_samples")
                             .show(ui, |ui| {
                                 for (n, v) in &r.values {
@@ -741,15 +744,19 @@ impl App {
             let list: Vec<_> = self
                 .history
                 .iter()
-                .filter(|r| {
-                    r.at >= start
-                        && self
-                            .cfg
-                            .names()
-                            .chain(self.draft.names())
-                            .all(|n| r.values.contains_key(n))
-                })
+                .filter(|r| r.at >= start)
                 .cloned()
+                .map(|mut r| {
+                    if !self
+                        .cfg
+                        .names()
+                        .chain(self.draft.names())
+                        .all(|n| r.values.contains_key(n))
+                    {
+                        r.values.clear();
+                    }
+                    r
+                })
                 .collect();
             self.sim = Some((
                 simulate(&list, &self.cfg),
@@ -761,6 +768,7 @@ impl App {
     pub fn policy(&mut self, ui: &mut Ui) {
         let c = self.c;
         let mut reveal = false;
+
         c.card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui|{
@@ -770,29 +778,22 @@ impl App {
                     small(ui,c,"使用近 24 小时采样模拟");
                 });
             });
-            ui.columns(5,|cols|{
-                for (ui,(mode,id,desc)) in cols.iter_mut().zip([
-                    (Mode::Stable,6,"优先保持连接"),
-                    (Mode::Fastest,2,"比较实时延迟"),
-                    (Mode::Failover,7,"仅在失败时切换"),
-                    (Mode::Primary,3,"恢复后回到优先组"),
-                    (Mode::Score,4,"兼顾延迟与抖动")
-                ]){
-                    let selected=self.draft.strategy.mode==mode;
-                    let (r,res)=ui.allocate_exact_size(vec2(ui.available_width(),if self.dense{55.}else{64.}),Sense::click());
-                    let p=ui.painter();
-                    p.rect_filled(r,9,if selected||res.hovered(){c.tint}else{c.soft});
-                    p.rect_stroke(r,9,(if selected{1.5}else{1.},if selected||res.has_focus(){c.blue}else{c.border}),StrokeKind::Inside);
-                    let color=if selected{c.blue}else{c.text};
-                    let y=r.center().y;
-                    icon(p,pos2(r.left()+23.,y-10.),id,color);
-                    label_at(p,pos2(r.left()+43.,y-10.),Align2::LEFT_CENTER,mode.title(),14.,color);
-                    text(p,r.left()+13.,y+13.,Align2::LEFT_CENTER,desc,12.,c.muted);
-                    if selected{p.circle_filled(pos2(r.right()-13.,y-10.),3.5,c.blue);}
-                    if res.on_hover_cursor(CursorIcon::PointingHand).clicked(){self.draft.strategy.mode=mode;}
-                }
+            ui.horizontal_wrapped(|ui|{
+                small(ui,c,format!("{}  {}",if self.connected && self.cfg.monitor.enabled && !self.state.paused && !self.state.locked{"执行中"}else{"已保存"},self.cfg.strategy.mode.title()));
+                ui.separator();
+                small(ui,c,"编辑方案");
+                egui::ComboBox::from_id_salt("mode").height(300.).selected_text(self.draft.strategy.mode.title()).show_ui(ui,|ui|{
+                    for mode in [Mode::Stable,Mode::Fastest,Mode::Failover,Mode::Primary,Mode::Score,Mode::Guard]{
+                        if ui.selectable_label(self.draft.strategy.mode==mode,mode.title()).clicked() && self.draft.strategy.mode!=mode{
+                            if mode==Mode::Guard{self.draft=self.draft.protection();}
+                            else{ self.draft.strategy.mode=mode; }
+                        }
+                    }
+                });
+                if self.cfg.strategy.trial_until>now() && self.draft.guard(){ui.colored_label(c.warn,"保存后将结束对照并接管切换");}
             });
             guide(ui,c,match self.draft.strategy.mode {
+                Mode::Guard=>"优先组内按稳定评分选达标节点，再看备用组。健康时保持；连续失败可跳过冷却。10 分钟内换回或已切两次时，多观察一轮异常。",
                 Mode::Stable => {
                     "当前节点健康时保持。连续异常后，先选优先组内延迟最低的健康节点，再看备用组。"
                 }
@@ -814,7 +815,14 @@ impl App {
                 number(ui, c, "检测间隔", &mut m.interval, 10..=3600, "秒");
                 number(ui, c, "延迟阈值", &mut m.max_latency, 1..=30000, "ms");
                 number(ui, c, "测速超时", &mut m.timeout, 500..=30000, "ms");
-                number(ui, c, "连续异常", &mut m.failure_threshold, 1..=20, "轮");
+                if self.draft.strategy.mode == Mode::Guard {
+                    number(ui, c, "连续失败", &mut m.failure_threshold, 2..=20, "轮");
+                    let slow = &mut self.draft.strategy.slow_rounds;
+                    *slow = (*slow).max(m.failure_threshold);
+                    number(ui, c, "连续异常", slow, m.failure_threshold..=20, "轮");
+                } else {
+                    number(ui, c, "连续异常", &mut m.failure_threshold, 1..=20, "轮");
+                }
                 small(ui, c, "超时低于检测间隔，延迟阈值不超过超时。");
             });
             c.card().show(&mut col[1], |ui| {
@@ -822,15 +830,20 @@ impl App {
                 heading(ui, c, 7, "防止频繁切换");
                 let s = &mut self.draft.strategy;
                 number(ui, c, "切换冷却", &mut s.cooldown, 0..=86400, "秒");
-                ui.add_enabled_ui(matches!(s.mode, Mode::Fastest | Mode::Score), |ui| {
-                    number(ui, c, "最小改善", &mut s.margin, 0..=30000, "ms");
-                });
-                ui.add_enabled_ui(
-                    matches!(s.mode, Mode::Fastest | Mode::Score | Mode::Primary),
-                    |ui| {
-                        number(ui, c, "连续改善 / 恢复", &mut s.recovery, 1..=100, "轮");
-                    },
-                );
+                if s.mode == Mode::Guard {
+                    number(ui, c, "失败后复核", &mut s.recheck_secs, 5..=10, "秒");
+                    small(ui, c, "切换后 5 秒复核。短时复核不重复累计同一段高延迟。");
+                } else {
+                    ui.add_enabled_ui(matches!(s.mode, Mode::Fastest | Mode::Score), |ui| {
+                        number(ui, c, "最小改善", &mut s.margin, 0..=30000, "ms");
+                    });
+                    ui.add_enabled_ui(
+                        matches!(s.mode, Mode::Fastest | Mode::Score | Mode::Primary),
+                        |ui| {
+                            number(ui, c, "连续改善 / 恢复", &mut s.recovery, 1..=100, "轮");
+                        },
+                    );
+                }
                 ui.checkbox(&mut self.draft.monitor.enabled, "启用自动监测");
                 small(ui, c, "冷却仅限制高延迟或主动优化，故障时仍可切换。");
             });
@@ -838,6 +851,13 @@ impl App {
         let m = &self.draft.monitor;
         let rule_text = if !m.enabled {
             "保存后将停用自动监测".to_string()
+        } else if self.draft.guard() {
+            format!(
+                "每 {} 秒巡检，{}。超 {} ms 或失败算异常。",
+                m.interval,
+                self.draft.condition(),
+                m.max_latency
+            )
         } else {
             let cond = if self.draft.strategy.mode == Mode::Failover {
                 "测速失败".to_string()
@@ -865,10 +885,13 @@ impl App {
             );
             ui.label(rule_text);
         });
+        rule(ui, c);
+        self.guard_options(ui);
+        rule(ui, c);
         let simulation=c.card().show(ui,|ui|{
        ui.set_width(ui.available_width());
        ui.horizontal_wrapped(|ui|{
-           heading(ui,c,2,"策略模拟");small(ui,c,"最近 24 小时  ·  仅使用名单齐全的自动采样");
+           heading(ui,c,2,"策略模拟");small(ui,c,"最近 24 小时  ·  仅使用名单齐全的常规采样");
            if button(ui,c,"恢复默认策略",false){let d=config::defaults();let retention=self.draft.strategy.retention;let enabled=self.draft.monitor.enabled;self.draft.strategy=d.strategy;self.draft.strategy.retention=retention;self.draft.monitor=d.monitor;self.draft.monitor.enabled=enabled;}
        });
        if let Some((a,b,d))=&self.sim{
@@ -882,14 +905,15 @@ impl App {
                    tag(ui,c,label,if i==0{c.ok}else{c.blue});
                    row_label(ui,c,"模拟样本",format!("{} 轮",r.n));
                    row_label(ui,c,"预计切换",format!("{} 次",r.changes));
-                   row_label(ui,c,"500 ms 达标率",rate(r.n-r.bad,r.n));
+                   row_label(ui,c,"超时或失败",format!("{} 轮",r.failures));
+                   row_label(ui,c,&format!("{} ms 达标率",if i==0{self.cfg.monitor.max_latency}else{d.monitor.max_latency}),rate(r.n-r.bad,r.n));
                    row_label(ui,c,"最长异常估算",format!("{} 秒",r.slowest));
                    row_label(ui,c,"平均响应",if r.n==r.failures{"—".into()}else{format!("{} ms",r.good_ms/(r.n-r.failures) as u64)});
                  }
              });
           }
        }
-       small(ui,c,"模拟按原时间戳和已测延迟回放。修改间隔、超时或网址不会重建历史请求。结果不影响当前选路。");
+       small(ui,c,"回放按切换前的节点统计。只用已有采样，不补造复核或改写原检测间隔。仅供参考，不改变选路。");
     });
         if reveal {
             simulation.response.scroll_to_me(Some(Align::Center));
@@ -915,112 +939,93 @@ impl App {
     }
     pub fn settings(&mut self, ui: &mut Ui) {
         let c = self.c;
-        ui.columns(2, |cols| {
-            for (i, dark) in [false, true].into_iter().enumerate() {
-                let ui = &mut cols[i];
-                let selected = !self.follow_system && self.dark == dark;
-                let (r, res) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 131.), Sense::click());
-                let p = ui.painter();
-                let palette = Colors::get(dark);
-                p.rect_filled(r, 12, if selected { c.tint } else { c.surface });
-                p.rect_stroke(
-                    r,
-                    12,
-                    (
-                        if selected { 1.5 } else { 1. },
-                        if selected || res.hovered() || res.has_focus() {
-                            c.blue
-                        } else {
-                            c.border
-                        },
-                    ),
-                    StrokeKind::Inside,
-                );
-                let a = Rect::from_min_size(r.min + vec2(14., 12.), vec2(152., 107.));
-                p.rect_filled(a, 8, palette.bg);
-                p.rect_filled(a.with_max_x(a.left() + 42.), 6, palette.nav);
-                for j in 0..3 {
-                    p.rect_filled(
-                        Rect::from_min_size(a.min + vec2(7., 12. + 30. * j as f32), vec2(28., 22.)),
-                        4,
-                        if j == 1 {
-                            palette.accent
-                        } else {
-                            palette.surface
-                        },
-                    );
-                }
-                p.rect_filled(
-                    Rect::from_min_size(a.min + vec2(51., 12.), vec2(39., 9.)),
-                    3,
-                    palette.text,
-                );
-                p.rect_filled(
-                    Rect::from_min_size(a.min + vec2(51., 29.), vec2(88., 53.)),
-                    4,
-                    palette.soft,
-                );
-                let mut last = None;
-                for (idx, t) in [0., 5., 3., 20., 8., 12., 27., 10., 14., 9., 21.]
-                    .iter()
-                    .enumerate()
-                {
-                    let pos = a.min + vec2(55. + idx as f32 * 8., 70. - t);
-                    if let Some(v) = last {
-                        p.line_segment([v, pos], (1.6, palette.blue));
-                    }
-                    last = Some(pos);
-                }
-                p.rect_filled(
-                    Rect::from_min_size(a.min + vec2(51., 89.), vec2(86., 5.)),
-                    3,
-                    palette.border,
-                );
-                label_at(
-                    p,
-                    pos2(a.right() + 20., r.center().y - 13.),
-                    Align2::LEFT_CENTER,
-                    if dark { "深色主题" } else { "浅色主题" },
-                    17.,
-                    c.text,
-                );
-                text(
-                    p,
-                    a.right() + 20.,
-                    r.center().y + 16.,
-                    Align2::LEFT_CENTER,
-                    if dark {
-                        "深蓝灰与淡紫色"
-                    } else {
-                        "雾蓝与白色"
-                    },
-                    13.,
-                    c.muted,
-                );
-                let pos = r.right_center() - vec2(25., 0.);
-                p.circle_stroke(pos, 9., (1.5, if selected { c.blue } else { c.muted }));
-                if selected {
-                    p.circle_filled(pos, 5., c.blue);
-                }
-                if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    self.follow_system = false;
-                    self.set_option("system.theme", None);
-                    self.change_theme(ui.ctx(), dark);
-                }
+        c.card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            heading(ui, c, 1, "启动与后台");
+            row_label(
+                ui,
+                c,
+                "后台状态",
+                if self.preview {
+                    "离线预览"
+                } else if !self.connected {
+                    "未连接"
+                } else if self.state.paused {
+                    "已暂停"
+                } else if !self.cfg.monitor.enabled {
+                    "已停用"
+                } else {
+                    "已连接"
+                },
+            );
+            if self.state.follows_group == Some(true) {
+                small(ui, c, "OpenAI 当前跟随节点选择，切换会影响新连接。");
             }
+            use clash_node_watch::startup::{self, State as Boot};
+            let startup_state = if self.capture && self.preview {
+                Ok(Boot::On)
+            } else {
+                startup::state(&self.home)
+            };
+            ui.horizontal_wrapped(|ui| match startup_state {
+                Ok(state @ (Boot::On | Boot::Off)) => {
+                    let mut on = state == Boot::On;
+                    if ui
+                        .add_enabled(
+                            !self.preview && !self.capture,
+                            egui::Checkbox::new(&mut on, "登录 Windows 时启动后台"),
+                        )
+                        .changed()
+                    {
+                        match startup::change(&self.home, on) {
+                            Ok(()) => self.notify(
+                                if on {
+                                    "已启用登录启动"
+                                } else {
+                                    "已关闭登录启动"
+                                },
+                                true,
+                            ),
+                            Err(e) => self.notify(e.to_string(), false),
+                        }
+                    }
+                    small(ui, c, "仅启动托盘，不打开管理窗口。");
+                }
+                Ok(Boot::Legacy) => small(
+                    ui,
+                    c,
+                    "已检测到旧版登录快捷方式。请先在启动文件夹中移出旧快捷方式。",
+                ),
+                Ok(Boot::Other) => small(
+                    ui,
+                    c,
+                    "另一份 NekoWatch 已设置登录启动，当前副本不会覆盖它。",
+                ),
+                Err(e) => small(ui, c, e.to_string()),
+            });
         });
+        rule(ui, c);
         c.card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 heading(ui, c, 5, "外观");
-                if ui
-                    .checkbox(&mut self.follow_system, "跟随系统主题")
-                    .changed()
+                for (i, label) in ["跟随系统", "浅色主题", "深色主题"].into_iter().enumerate()
                 {
-                    self.set_option("system.theme", self.follow_system.then_some("system"));
-                    if !self.follow_system {
-                        self.change_theme(ui.ctx(), self.dark);
+                    if segment(
+                        ui,
+                        c,
+                        label,
+                        if i == 0 {
+                            self.follow_system
+                        } else {
+                            !self.follow_system && self.dark == (i == 2)
+                        },
+                    ) {
+                        self.follow_system = i == 0;
+                        self.set_option("system.theme", self.follow_system.then_some("system"));
+                        if i != 0 {
+                            self.change_theme(ui.ctx(), i == 2);
+                        }
                     }
                 }
                 if ui.checkbox(&mut self.dense, "紧凑布局").changed() {
@@ -1088,54 +1093,17 @@ impl App {
             self.tray_options = previous;
             self.notify(format!("无法保存托盘设置 · {e}"), false);
         }
+        rule(ui, c);
         self.updater
             .show(ui, c, &self.home, !self.busy && self.cfg == self.draft);
+        rule(ui, c);
+        CollapsingHeader::new("使用帮助与 OpenAI 选择关系")
+            .default_open(self.capture && self.shot == 16)
+            .id_salt(("guide", self.capture && self.shot == 16))
+            .show(ui, |ui| self.native_help(ui));
         c.card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            heading(ui, c, 1, "后台与文件");
-            row_label(ui, c, "控制范围", "节点选择  ·  OpenAI 保持原有设置");
-            use clash_node_watch::startup::{self, State as Boot};
-            let startup_state = if self.capture && self.preview {
-                Ok(Boot::On)
-            } else {
-                startup::state(&self.home)
-            };
-            ui.horizontal_wrapped(|ui| match startup_state {
-                Ok(state @ (Boot::On | Boot::Off)) => {
-                    let mut on = state == Boot::On;
-                    if ui
-                        .add_enabled(
-                            !self.preview && !self.capture,
-                            egui::Checkbox::new(&mut on, "登录 Windows 时启动后台"),
-                        )
-                        .changed()
-                    {
-                        match startup::change(&self.home, on) {
-                            Ok(()) => self.notify(
-                                if on {
-                                    "已启用登录启动"
-                                } else {
-                                    "已关闭登录启动"
-                                },
-                                true,
-                            ),
-                            Err(e) => self.notify(e.to_string(), false),
-                        }
-                    }
-                    small(ui, c, "仅启动托盘，不打开管理窗口。");
-                }
-                Ok(Boot::Legacy) => small(
-                    ui,
-                    c,
-                    "已检测到旧版登录快捷方式。请先在启动文件夹中移出旧快捷方式。",
-                ),
-                Ok(Boot::Other) => small(
-                    ui,
-                    c,
-                    "另一份 NekoWatch 已设置登录启动，当前副本不会覆盖它。",
-                ),
-                Err(e) => small(ui, c, e.to_string()),
-            });
+            heading(ui, c, 1, "本地文件");
             row_label(
                 ui,
                 c,

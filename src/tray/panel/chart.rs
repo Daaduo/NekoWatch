@@ -18,6 +18,7 @@ pub(super) fn trace(
     let mut t = Trace::default();
     let peak = rows
         .iter()
+        .filter(|r| r.regular())
         .filter_map(|r| r.values.get(name))
         .copied()
         .max()
@@ -26,10 +27,10 @@ pub(super) fn trace(
     t.peak = peak;
     let mut line = Vec::new();
     let mut prev = 0;
-    for r in rows {
+    for r in rows.iter().filter(|r| r.regular()) {
         let px = x + w * ((r.at - from) as f32 / secs as f32).clamp(0., 1.);
         let ms = r.values.get(name).copied();
-        if (ms.unwrap_or(0) == 0 || r.at - prev > r.interval as i64 + 20) && !line.is_empty() {
+        if (ms.unwrap_or(0) == 0 || r.elapsed_since(prev).is_none()) && !line.is_empty() {
             t.runs.push(std::mem::take(&mut line));
         }
         t.last = None;
@@ -65,9 +66,6 @@ impl Trace {
             return;
         }
         for line in &t.runs {
-            if large {
-                let _ = c.shade(line, y, y + h + 3., color);
-            }
             let radius = if large { 1.0 } else { 0.78 };
             for v in line.windows(2) {
                 c.line(v[0], v[1], 2. * radius, color);
@@ -99,7 +97,7 @@ pub(super) fn probe(
     let rows = &s.history[s.history.partition_point(|v| v.at < start)..];
     let row = rows
         .iter()
-        .filter(|v| v.values.contains_key(n))
+        .filter(|v| v.regular() && v.values.contains_key(n))
         .min_by_key(|v| v.at.abs_diff(at))?;
     if row.at.abs_diff(at) > (row.interval / 2 + 5) {
         return None;

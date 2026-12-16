@@ -196,7 +196,7 @@ impl Wizard {
             .exact_width(233.)
             .frame(
                 Frame::new()
-                    .fill(c.rail)
+                    .fill(c.nav)
                     .inner_margin(Margin::symmetric(24, 27)),
             )
             .show(ctx, |ui| {

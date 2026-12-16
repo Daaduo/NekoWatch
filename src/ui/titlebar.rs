@@ -222,7 +222,7 @@ impl App {
         let zoom = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         TopBottomPanel::top("shell")
             .exact_height(HEIGHT)
-            .frame(Frame::new().fill(c.nav))
+            .frame(Frame::new().fill(c.bg))
             .show(ctx, |ui| {
                 let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
                 let mid = r.center().y;
@@ -249,7 +249,7 @@ impl App {
                 } else {
                     text(p, 190., mid, Align2::LEFT_CENTER, "节点选择", 13.5, c.text);
                     if (self.connected || self.preview) && !self.state.current.is_empty() {
-                        p.circle_filled(pos2(264., mid), 3.6, c.node(&self.state.current));
+                        p.circle_filled(pos2(264., mid), 3.6, c.blue);
                         clipped(
                             p,
                             Rect::from_min_size(pos2(275., mid - 11.), vec2(145., 22.)),
@@ -290,7 +290,14 @@ impl App {
                         if t <= 0 {
                             format!("{state}    检测中…")
                         } else {
-                            format!("{state}    {t} 秒后检测")
+                            format!(
+                                "{state}    {t} 秒后{}",
+                                if self.state.next_check.is_empty() {
+                                    "检测"
+                                } else {
+                                    "复核"
+                                }
+                            )
                         }
                     } else if self.preview || !self.connected {
                         String::new()

@@ -3,7 +3,6 @@ use std::{path::PathBuf, sync::Arc};
 #[derive(Clone, Copy)]
 pub struct Colors {
     pub nav: Color32,
-    pub rail: Color32,
     pub on_accent: Color32,
     pub bg: Color32,
     pub surface: Color32,
@@ -17,50 +16,34 @@ pub struct Colors {
     pub ok: Color32,
     pub warn: Color32,
     pub bad: Color32,
-    pub lines: [Color32; 6],
 }
 pub fn rgb(x: u32) -> Color32 {
     Color32::from_rgb((x >> 16) as u8, (x >> 8) as u8, x as u8)
 }
 impl Colors {
     pub fn get(dark: bool) -> Self {
-        let p = |l, d| rgb(if dark { d } else { l });
+        let p = clash_node_watch::display::Palette::new(dark);
         Self {
-            nav: p(0xe7f0ff, 0x141824),
-            rail: p(0xf1f6ff, 0x131824),
-            on_accent: p(0xffffff, 0x1a1433),
-            bg: p(0xf8faff, 0x0f121c),
-            surface: p(0xffffff, 0x191e2d),
-            soft: p(0xeff4fc, 0x23293a),
-            text: p(0x15294a, 0xf1f2fc),
-            muted: p(0x596c88, 0xa5b1c7),
-            border: p(0xdce5f4, 0x2c3345),
-            blue: p(0x255dde, 0xb9a9ff),
-            accent: p(0x2b62ea, 0xb5a2ff),
-            tint: p(0xe3edff, 0x302c4e),
-            ok: p(0x00775e, 0x4dd9b4),
-            warn: p(0xb45509, 0xffb86b),
-            bad: p(0xbf3540, 0xff737d),
-            lines: [
-                p(0x3166ef, 0xac9aff),
-                p(0x058577, 0x52d3bb),
-                p(0x9951d4, 0x86baff),
-                p(0xce781c, 0xf7b96f),
-                p(0x2986bc, 0x77c6ee),
-                p(0xca4580, 0xf794c0),
-            ],
+            nav: rgb(p.nav),
+            on_accent: rgb(p.on),
+            bg: rgb(p.bg),
+            surface: rgb(p.card),
+            soft: rgb(p.soft),
+            text: rgb(p.fg),
+            muted: rgb(p.muted),
+            border: rgb(p.edge),
+            blue: rgb(p.accent),
+            accent: rgb(p.accent),
+            tint: rgb(p.tint),
+            ok: rgb(p.good),
+            warn: rgb(p.warn),
+            bad: rgb(p.bad),
         }
-    }
-    // Node identity stays independent of sorting, health and selection.
-    pub fn node(self, name: &str) -> Color32 {
-        self.lines[clash_node_watch::display::node_index(name)]
     }
     pub fn card(self) -> Frame {
         Frame::new()
-            .inner_margin(Margin::symmetric(19, 16))
-            .corner_radius(12)
+            .inner_margin(Margin::symmetric(10, 9))
             .fill(self.surface)
-            .stroke(Stroke::new(1_f32, self.border))
     }
     pub fn apply(self, ctx: &Context, dark: bool) {
         ctx.set_theme(if dark { Theme::Dark } else { Theme::Light });
@@ -73,7 +56,7 @@ impl Colors {
         v.override_text_color = Some(self.text);
         v.panel_fill = self.bg;
         v.window_fill = self.surface;
-        v.window_corner_radius = CornerRadius::same(14);
+        v.window_corner_radius = CornerRadius::same(6);
         style.spacing.window_margin = Margin::same(20);
         v.extreme_bg_color = self.soft;
         v.faint_bg_color = self.soft;
@@ -191,10 +174,10 @@ pub fn button(ui: &mut Ui, c: Colors, label: &str, primary: bool) -> bool {
         } else {
             base.lerp_to_gamma(over, strength)
         };
-        p.rect_filled(rect, 8, fill);
+        p.rect_filled(rect, 5, fill);
         p.rect_stroke(
             rect,
-            8,
+            5,
             (1., if hover || primary { c.blue } else { c.border }),
             StrokeKind::Inside,
         );
@@ -244,7 +227,7 @@ pub fn button(ui: &mut Ui, c: Colors, label: &str, primary: bool) -> bool {
     ui.add(
         Button::new(text)
             .min_size(vec2(60., 34.))
-            .corner_radius(7)
+            .corner_radius(5)
             .fill(if primary { c.accent } else { c.surface })
             .stroke(Stroke::new(
                 1_f32,
@@ -376,58 +359,27 @@ pub fn label_at(p: &Painter, pos: Pos2, anchor: Align2, s: impl ToString, sz: f3
     p.text(pos, anchor, s.to_string(), font(sz), col);
 }
 pub fn tag(ui: &mut Ui, c: Colors, s: &str, col: Color32) -> Response {
-    let fill = c.surface.lerp_to_gamma(col, 0.115);
-    let w = ui
-        .painter()
-        .layout_no_wrap(s.into(), FontId::proportional(12.5), col)
-        .size()
-        .x
-        + 31.;
-    let (r, res) = ui.allocate_exact_size(vec2(w, 24.), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(r, 7, fill);
-    p.circle_filled(r.left_center() + vec2(12., 0.), 3.2, col);
-    text(
-        p,
-        r.left() + 22.,
-        r.center().y,
-        Align2::LEFT_CENTER,
-        s,
-        12.5,
-        col,
-    );
-    res
+    ui.label(
+        RichText::new(s)
+            .size(13.)
+            .color(if col == c.ok { c.muted } else { col }),
+    )
 }
 pub fn heading(ui: &mut Ui, c: Colors, id: usize, name: &str) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(21., 23.), Sense::hover());
-        icon(ui.painter(), r.center(), id, c.blue);
+        icon(ui.painter(), r.center(), id, c.muted);
         title(ui, name);
     });
 }
-pub fn gradient(p: &Painter, r: Rect, top: Color32, bot: Color32) {
-    let mut m = Mesh::default();
-    for (v, c) in [
-        (r.left_top(), top),
-        (r.right_top(), top),
-        (r.right_bottom(), bot),
-        (r.left_bottom(), bot),
-    ] {
-        m.colored_vertex(v, c);
-    }
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(0, 2, 3);
-    p.add(Shape::mesh(m));
-}
 pub fn guide(ui: &mut Ui, c: Colors, value: impl Into<String>) {
     Frame::new()
-        .fill(c.tint)
-        .corner_radius(8)
+        .fill(c.soft)
+        .corner_radius(4)
         .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                dot(ui, c.blue);
                 ui.label(RichText::new(value).size(13.).color(c.text));
             });
         });

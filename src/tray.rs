@@ -215,13 +215,18 @@ impl Tray {
             item(menu, 10, "系统设置");
             item(menu, 0, "");
             item(menu, if busy { 0 } else { 11 }, "立即测速");
+            if !v.locked && !busy {
+                item(menu, 15, "锁定 15 分钟");
+                item(menu, 16, "锁定 30 分钟");
+                item(menu, 17, "锁定 60 分钟");
+            }
             item(
                 menu,
                 if busy { 0 } else { 12 },
                 if v.locked {
                     "解除锁定"
                 } else {
-                    "锁定节点"
+                    "锁定至后台退出"
                 },
             );
             item(
@@ -282,6 +287,9 @@ impl Tray {
             8..=10 => return Some(Action::Main(Some((cmd - 5) as usize))),
             11 => return Some(Action::Measure),
             12 => return Some(Action::Lock(!v.locked)),
+            15 => return Some(Action::LockFor(15)),
+            16 => return Some(Action::LockFor(30)),
+            17 => return Some(Action::LockFor(60)),
             1 => return Some(Action::Pause(!v.paused)),
             2 => return Some(Action::Tools(Tool::Stats)),
             3 => return Some(Action::Tools(Tool::Log)),
@@ -346,6 +354,9 @@ impl Tray {
                         }
                         Action::Lock(v) => {
                             ctrl.submit(Request::Lock(v));
+                        }
+                        Action::LockFor(m) => {
+                            ctrl.submit(Request::LockFor(m));
                         }
                         Action::Measure => {
                             ctrl.submit(Request::Measure);
@@ -642,6 +653,16 @@ mod tests {
         let mut s = state();
         let r = rows.iter().rev().find(|r| r.sample()).unwrap().clone();
         s.snapshot.current = r.current.clone();
+        let ratings = clash_node_watch::protection::live_ratings(
+            &c,
+            &rows[..rows.len().saturating_sub(1)],
+            &r.values,
+        );
+        s.snapshot.recommendation =
+            clash_node_watch::protection::suggest(&c, &r.current, &r.values, &ratings)
+                .unwrap_or_default();
+        s.snapshot.quality = ratings;
+        s.last_switch = rows.iter().rev().find(|x| x.switched()).cloned();
         s.snapshot.last = Some(r);
         s.snapshot.due = now() + c.monitor.interval.min(24) as i64;
         s.history = std::sync::Arc::new(rows.into_iter().filter(Record::sample).collect());

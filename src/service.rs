@@ -1,20 +1,25 @@
 use crate::{clash::Api, config::Config, monitor::Control};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use clash_node_watch::{
     paths::Paths,
     protocol::{self, Request, Response, Snapshot},
     store::{Db, Record, now},
 };
 use std::{fs, path::Path, sync::Arc, sync::atomic::Ordering::SeqCst, time::Duration};
-use tokio::{io::AsyncReadExt, net::windows::named_pipe::NamedPipeServer, time::timeout};
+use tokio::{
+    io::AsyncReadExt,
+    sync::{mpsc, oneshot},
+    time::timeout,
+};
 
+type Incoming = (Request, oneshot::Sender<Response>);
 pub struct Service {
-    pub pipe: Option<NamedPipeServer>,
+    inbox: Option<mpsc::Receiver<Incoming>>,
     pub view: Snapshot,
     db: Option<Db>,
     last_clean: i64,
     off: bool,
-    history: Arc<Vec<Record>>,
+    pub(crate) history: Arc<Vec<Record>>,
     last_switch: Option<Record>,
     alerts: Vec<Record>,
 }
@@ -62,9 +67,19 @@ pub fn save(home: &Path, old: &Config, c: &Config) -> Result<()> {
     Ok(())
 }
 impl Service {
+    pub fn unlock_if_due(&mut self, ctrl: &Control, cfg: Option<&Config>, at: i64) {
+        if self.view.locked && self.view.lock_until > 0 && at >= self.view.lock_until {
+            self.view.locked = false;
+            self.view.lock_until = 0;
+            ctrl.wake();
+            if let Some(c) = cfg {
+                self.event(c, "控制", "定时锁定到期，重新开始判断")
+            }
+        }
+    }
     pub fn new(home: &Paths, off: bool) -> Self {
         let mut s = Self {
-            pipe: None,
+            inbox: None,
             view: Snapshot::default(),
             db: None,
             last_clean: 0,
@@ -74,7 +89,6 @@ impl Service {
             alerts: Vec::new(),
         };
         if !off {
-            s.pipe = protocol::listen(&home.app).ok();
             s.db = Db::open(&home.data, true)
                 .map_err(|e| s.view.issue = format!("{e}"))
                 .ok();
@@ -93,6 +107,7 @@ impl Service {
         if self.off {
             return;
         }
+        self.view.comparison.observe(&r);
         if r.sample() {
             self.view.last = Some(r.clone());
             let h = Arc::make_mut(&mut self.history);
@@ -104,6 +119,7 @@ impl Service {
             self.last_switch = Some(r.clone());
         }
         if r.switched()
+            || (r.kind == "控制" && r.reason.starts_with("定时锁定到期"))
             || matches!(
                 r.kind.as_str(),
                 "切换未确认" | "检测异常" | "全组异常" | "无健康备选"
@@ -151,6 +167,22 @@ impl Service {
         }
     }
     pub fn changed(&mut self, c: &Config) {
+        self.view.comparison = Default::default();
+        if c.strategy.trial_until > 0
+            && let Some(db) = &self.db
+        {
+            let until = c.strategy.trial_until;
+            if let Ok(rows) = db.rows(
+                &c.clash.profile,
+                until - clash_node_watch::protection::WEEK,
+                until,
+                false,
+            ) {
+                for r in rows {
+                    self.view.comparison.observe(&r)
+                }
+            }
+        }
         let records = self
             .db
             .as_ref()
@@ -178,6 +210,13 @@ impl Service {
         }
     }
 
+    fn lock_target(&self) -> &str {
+        if self.view.current.is_empty() {
+            "（节点待回读）"
+        } else {
+            &self.view.current
+        }
+    }
     async fn command(&mut self, home: &Path, ctrl: &Control, req: Request) -> Result<String> {
         if matches!(req, Request::Read) {
             return Ok(String::new());
@@ -198,15 +237,28 @@ impl Service {
                 .into())
             }
             Request::Lock(val) => {
+                self.view.lock_until = 0;
                 self.view.locked = val;
                 ctrl.wake();
                 let msg = if val {
-                    "已锁定，继续测速，暂停自动切换"
+                    format!("已锁定 {}，暂停自动切换", self.lock_target())
                 } else {
-                    "已恢复自动切换"
+                    "已解除锁定".into()
                 };
-                self.event(&c, "控制", msg);
-                Ok(msg.into())
+                self.event(&c, "控制", &msg);
+                Ok(msg)
+            }
+            Request::LockFor(minutes) => {
+                ensure!(matches!(minutes, 15 | 30 | 60), "请选择 15、30 或 60 分钟");
+                self.view.locked = true;
+                self.view.lock_until = now() + i64::from(minutes) * 60;
+                ctrl.wake();
+                let msg = format!(
+                    "已锁定 {} · {minutes} 分钟，到期自动恢复",
+                    self.lock_target()
+                );
+                self.event(&c, "控制", &msg);
+                Ok(msg)
             }
             Request::Save { old, new } => {
                 ensure!(*old == c, "配置已更新，请重新加载");
@@ -247,12 +299,18 @@ impl Service {
                     .await;
                 ctrl.wake();
                 if let Err(e) = result {
+                    if e.is::<clash_node_watch::clash::Cancelled>() {
+                        return Err(e);
+                    }
+                    self.view.current.clear();
                     record.kind = "切换未确认".into();
                     record.reason = format!("{e}");
                     self.record(record);
                     return Err(e);
                 }
                 self.view.current = to.clone();
+                self.view.recommendation.clear();
+                self.view.follows_group = None;
                 self.record(record);
                 Ok(format!("已切换并回读确认 · {to}"))
             }
@@ -271,10 +329,64 @@ impl Service {
                 r.before = state.current.clone();
                 self.view.current = state.current;
                 self.view.available = state.available;
+                self.view.follows_group = state.follows_group;
+                self.view.quality =
+                    clash_node_watch::protection::live_ratings(&c, &self.history, &r.values);
+                self.view.recommendation = clash_node_watch::protection::suggest(
+                    &c,
+                    &r.current,
+                    &r.values,
+                    &self.view.quality,
+                )
+                .unwrap_or_default();
                 self.record(r);
                 Ok("测速完成 · 未增加异常次数".into())
             }
         }
+    }
+
+    // Keep accepting verified requests while a probe awaits Clash. Reads use the
+    // last published snapshot. Only the worker can apply a command or write SQLite.
+    pub fn listen(&mut self, app: std::path::PathBuf, ctrl: Arc<Control>) {
+        let (tx, rx) = mpsc::channel(1);
+        self.inbox = Some(rx);
+        tokio::spawn(async move {
+            while !ctrl.quit.load(SeqCst) {
+                let Ok(mut pipe) = protocol::listen(&app) else {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                };
+                loop {
+                    if let Ok(req) = protocol::accept(&app, &mut pipe).await {
+                        let response = if matches!(req, Request::Read) {
+                            let state = ctrl.display.lock().unwrap().snapshot.clone();
+                            Response {
+                                state,
+                                ok: true,
+                                reply: String::new(),
+                            }
+                        } else {
+                            let (answer, rx) = oneshot::channel();
+                            ctrl.remote_lock.store(req.locks(), SeqCst);
+                            if tx.send((req, answer)).await.is_err() {
+                                return;
+                            }
+                            let Ok(result) = rx.await else { return };
+                            result
+                        };
+                        let _ = timeout(Duration::from_millis(800), async {
+                            protocol::send(&mut pipe, &response).await?;
+                            pipe.read_u8().await?;
+                            Ok::<_, anyhow::Error>(())
+                        })
+                        .await;
+                    }
+                    if pipe.disconnect().is_err() {
+                        break;
+                    }
+                }
+            }
+        });
     }
 
     pub async fn wait(&mut self, home: &Paths, ctrl: &Control, duration: Duration) {
@@ -282,47 +394,143 @@ impl Service {
         let pending = ctrl.local.lock().unwrap().pending.take();
         if let Some(req) = pending {
             let answer = self.command(&home.data, ctrl, req).await;
+            self.view.paused = ctrl.paused.load(SeqCst);
+            ctrl.display.lock().unwrap().snapshot = self.view.clone();
             let mut q = ctrl.local.lock().unwrap();
             q.busy = false;
             q.result = Some((answer.is_ok(), answer.unwrap_or_else(|e| format!("{e:#}"))));
             return;
         }
-        if self.pipe.is_none() && !self.off {
-            self.pipe = protocol::listen(&home.app).ok();
-        }
-        let Some(mut pipe) = self.pipe.take() else {
+        let Some(inbox) = &mut self.inbox else {
             tokio::select! {_=tokio::time::sleep(duration)=>{},_=ctrl.signal.notified()=>{}}
             return;
         };
         let incoming = tokio::select! {
-            _=tokio::time::sleep(duration)=>None,
+            biased;
+            r=inbox.recv()=>r,
             _=ctrl.signal.notified()=>None,
-            r=protocol::accept(&home.app,&mut pipe)=>Some(r)
+            _=tokio::time::sleep(duration)=>None,
         };
-        if let Some(Ok(req)) = incoming {
+        if let Some((req, answer)) = incoming {
             let result = self.command(&home.data, ctrl, req).await;
+            ctrl.remote_lock.store(false, SeqCst);
             self.view.paused = ctrl.paused.load(SeqCst);
-            let response = Response {
+            ctrl.display.lock().unwrap().snapshot = self.view.clone();
+            let _ = answer.send(Response {
                 state: self.view.clone(),
                 ok: result.is_ok(),
                 reply: result.unwrap_or_else(|e| format!("{e:#}")),
-            };
-            let _ = timeout(Duration::from_millis(800), async {
-                protocol::send(&mut pipe, &response)
-                    .await
-                    .context("消息传输失败")?;
-                pipe.read_u8().await?;
-                Ok::<_, anyhow::Error>(())
-            })
-            .await;
+            });
         }
-        let _ = pipe.disconnect();
-        self.pipe = Some(pipe);
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Run the test executable under each of the two real peer filenames so
+    // the operating system pipe verification stays enabled during this test.
+    #[tokio::test]
+    async fn verified_lock_ipc() {
+        let exe = std::env::current_exe().unwrap();
+        let app = exe.parent().unwrap();
+        let run = |path: &Path| {
+            std::process::Command::new(path)
+                .args([
+                    "--exact",
+                    "service::tests::verified_lock_ipc",
+                    "--nocapture",
+                ])
+                .spawn()
+                .unwrap()
+        };
+        if app.file_name().is_some_and(|name| name == "app") {
+            let root = app.parent().unwrap();
+            assert_eq!(
+                root.parent().unwrap().canonicalize().unwrap(),
+                std::env::temp_dir().canonicalize().unwrap()
+            );
+            assert!(
+                root.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("neko-pipe-")
+            );
+        }
+        match exe.file_name().unwrap().to_str().unwrap() {
+            "ClashNodeWatchUI.exe" => {
+                let reply = protocol::client(app, &Request::LockFor(30)).await.unwrap();
+                assert!(reply.ok && reply.state.locked && reply.reply.contains("B"));
+                let snap = protocol::client(app, &Request::Read).await.unwrap();
+                assert!(snap.state.locked);
+            }
+            "ClashNodeWatchRust.exe" => {
+                let home = Paths::for_app(app);
+                assert!(!home.data.exists());
+                home.prepare().unwrap();
+                let cfg = crate::config::EXAMPLE.replace("REPLACE_ME", "test_profile");
+                fs::write(home.data.join("config.toml"), cfg).unwrap();
+                let ctrl = Arc::new(Control::default());
+                let mut s = Service::new(&home, true);
+                s.listen(app.to_owned(), ctrl.clone());
+                tokio::task::yield_now().await;
+                let mut child = run(&app.join("ClashNodeWatchUI.exe"));
+                timeout(Duration::from_secs(8), async {
+                    while !ctrl.remote_lock.load(SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                // A pending controller readback completes before we acknowledge the lock.
+                s.view.current = "B".into();
+                s.wait(&home, &ctrl, Duration::from_secs(1)).await;
+                assert!(s.view.locked && !ctrl.remote_lock.load(SeqCst));
+                timeout(Duration::from_secs(8), async {
+                    loop {
+                        if let Some(status) = child.try_wait().unwrap() {
+                            assert!(status.success());
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            _ => {
+                let root = std::env::temp_dir().join(format!(
+                    "neko-pipe-{}-{}",
+                    std::process::id(),
+                    now()
+                ));
+                fs::create_dir(&root).unwrap();
+                let bin = root.join("app");
+                fs::create_dir(&bin).unwrap();
+                let server = bin.join("ClashNodeWatchRust.exe");
+                fs::copy(&exe, &server).unwrap();
+                fs::copy(&exe, bin.join("ClashNodeWatchUI.exe")).unwrap();
+                let ok = run(&server).wait().unwrap().success();
+                let _ = fs::remove_dir_all(&root);
+                assert!(ok);
+            }
+        }
+    }
+    #[test]
+    fn timed_lock_expires_without_resuming_pause() {
+        let ctrl = Control::default();
+        ctrl.paused.store(true, SeqCst);
+        let mut s = Service::new(&Paths::for_app(Path::new("example/app")), true);
+        s.view.locked = true;
+        s.unlock_if_due(&ctrl, None, 100);
+        assert!(s.view.locked);
+        s.view.lock_until = 200;
+        s.unlock_if_due(&ctrl, None, 199);
+        assert!(s.view.locked);
+        s.unlock_if_due(&ctrl, None, 200);
+        assert!(!s.view.locked && ctrl.paused.load(SeqCst));
+        assert_eq!(s.view.lock_until, 0);
+        assert_eq!(ctrl.generation.load(SeqCst), 1);
+    }
     #[test]
     fn saves_safely() {
         let tmp = std::env::temp_dir().join(format!("cnw-edit-{}", std::process::id()));

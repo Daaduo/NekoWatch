@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use clash_node_watch::paths::Paths;
+use clash_node_watch::protection::{Trial, suggest};
 use clash_node_watch::protocol::{Request, Snapshot};
 use clash_node_watch::store::{Record, now as unix};
 use std::collections::VecDeque;
@@ -70,6 +71,7 @@ pub struct LocalCommands {
 }
 #[derive(Default)]
 pub struct Control {
+    pub remote_lock: AtomicBool,
     pub paused: AtomicBool,
     pub quit: AtomicBool,
     pub generation: AtomicU64,
@@ -100,6 +102,17 @@ impl Control {
         self.quit.store(true, SeqCst);
         self.wake();
     }
+    fn can_auto_switch(&self, id: u64) -> bool {
+        self.active(id)
+            && !self.remote_lock.load(SeqCst)
+            && !self
+                .local
+                .lock()
+                .unwrap()
+                .pending
+                .as_ref()
+                .is_some_and(Request::locks)
+    }
     fn active(&self, id: u64) -> bool {
         !self.paused.load(SeqCst) && !self.quit.load(SeqCst) && self.generation.load(SeqCst) == id
     }
@@ -111,6 +124,8 @@ struct Worker {
     control: Arc<Control>,
     history: History,
     policy: Policy,
+    trial: Trial,
+    next: Option<(&'static str, u64)>,
 
     shadow: bool,
 }
@@ -134,10 +149,39 @@ fn describe(cfg: &Config, s: &Samples, now: &str) -> Vec<String> {
         .collect()
 }
 
+fn followup(c: &Config, action: &Action, failed: u32) -> Option<(&'static str, u64)> {
+    if !c.guard() {
+        return None;
+    }
+    match action {
+        Action::Switch(_) => Some(("切后复核", 5)),
+        Action::Wait(_) | Action::Keep | Action::NoCandidate
+            if failed > 0 && failed < c.monitor.failure_threshold =>
+        {
+            Some(("失败复核", c.strategy.recheck_secs))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn extra_probes_require_an_active_guard() {
+    let cfg = crate::config::defaults();
+    let candidate = Action::Switch("b".into());
+    assert!(followup(&cfg, &candidate, 0).is_none());
+    assert!(followup(&cfg, &Action::Wait(1), 1).is_none());
+    let cfg = cfg.protection();
+    assert_eq!(followup(&cfg, &candidate, 0), Some(("切后复核", 5)));
+    assert_eq!(followup(&cfg, &Action::Wait(1), 1), Some(("失败复核", 8)));
+    assert_eq!(followup(&cfg, &Action::Keep, 1), Some(("失败复核", 8)));
+    assert!(followup(&cfg, &Action::Wait(1), 0).is_none());
+    assert!(followup(&cfg, &Action::NoCandidate, 2).is_none());
+}
 impl Worker {
     async fn round(&mut self, c: &Config, id: u64) -> Result<View> {
         let api = Api::connect(c).await?;
         let state = api.state(c).await?;
+        self.service.view.follows_group = state.follows_group;
         let mut now = state.current.clone();
         if !self.shadow {
             if let Ok(nodes) = api.nodes(c).await {
@@ -149,6 +193,9 @@ impl Worker {
                 observed.before = prev;
                 observed.current = now.clone();
                 self.service.record(observed);
+                self.policy = Policy::default();
+                self.trial = Trial::default();
+                self.next = None;
             }
             self.service.view.current = now.clone();
             self.service.view.available = state.available.clone();
@@ -162,6 +209,10 @@ impl Worker {
         if !state.available.contains(&now) {
             v.status = "手动选择或节点不在名单中，暂停干预".into();
             self.policy = Policy::default();
+            self.trial = Trial::default();
+            self.next = None;
+            self.service.view.quality.clear();
+            self.service.view.recommendation.clear();
             return Ok(v);
         }
         let ms = c.monitor.timeout;
@@ -188,26 +239,71 @@ impl Worker {
         self.history.add(&samples);
         let clock = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
         let mut r = Record::new(c, "测速", "");
+        if let Some((label, seconds)) = self.next.take()
+            && self
+                .service
+                .history
+                .iter()
+                .rev()
+                .find(|x| x.kind != "手动测速")
+                .is_some_and(|previous| {
+                    r.at >= previous.at && r.at - previous.at <= seconds as i64 + 20
+                })
+        {
+            r.check = label.into()
+        }
         r.values = samples.clone();
         r.errors = errors;
         r.before = now.clone();
         r.current = now.clone();
-        let locked = self.service.view.locked;
+        let locked = self.service.view.locked || !self.control.can_auto_switch(id);
         let action = if locked || all_failed {
-            self.policy = Policy::default();
+            if c.guard() {
+                self.policy.clear_streak()
+            } else {
+                self.policy = Policy::default();
+            }
             Action::Keep
         } else {
-            self.policy.assess(c, &now, &samples, clock)
+            self.policy
+                .evaluate(c, &now, &samples, clock, !r.check.is_empty())
         };
+        if !locked && !self.shadow {
+            self.trial.observe(c, &mut r);
+        }
+        self.service.view.bad_limit = self.policy.limit;
+        self.service.view.failed = self.policy.failed;
+        self.service.view.quality = if c.guard() && !locked && !all_failed {
+            self.policy.ratings(c)
+        } else {
+            clash_node_watch::protection::live_ratings(c, &self.service.history, &samples)
+        };
+        if c.guard() && !locked && !all_failed && self.control.active(id) {
+            self.next = followup(c, &action, self.policy.failed);
+        }
         r.bad = self.policy.bad;
         r.reason = self.policy.reason.clone();
         v.status = match action {
-            Action::Keep if locked => "锁定中，只测速".into(),
+            Action::Keep if locked => if self.service.view.locked {
+                "锁定中，只测速"
+            } else {
+                "操作待确认，本轮不切换"
+            }
+            .into(),
             Action::Keep if !self.policy.reason.is_empty() => self.policy.reason.clone(),
             Action::Keep => {
                 v.level = 0;
                 "正常，保持当前节点".into()
             }
+            Action::Wait(_) if c.guard() => format!(
+                "{} · {}",
+                r.reason,
+                if self.next.is_some() {
+                    "等待快速复核"
+                } else {
+                    "继续观察"
+                }
+            ),
             Action::Wait(count) => {
                 format!("异常 {count}/{}，等待下一轮", c.monitor.failure_threshold)
             }
@@ -218,15 +314,32 @@ impl Worker {
             }
             Action::Switch(to) if self.shadow => format!("只读建议 {now} → {to}"),
             Action::Switch(to) => {
+                let note = self.policy.selection_note(c, &now, &to, &samples);
+                r.reason.push_str(&format!(" · {note}"));
                 let before = now;
                 let result = api
                     .change(c, &state, &to, || {
-                        self.control.active(id)
-                            && Config::load(&self.home.data).is_ok_and(|x| x == *c)
+                        Config::load(&self.home.data).is_ok_and(|x| x == *c)
+                            && self.control.can_auto_switch(id)
                     })
                     .await;
+                if let Err(e) = &result
+                    && e.is::<clash_node_watch::clash::Cancelled>()
+                {
+                    self.policy = Policy::default();
+                    self.trial = Trial::default();
+                    self.next = None;
+                    r.trial_node.clear();
+                    r.trial_to.clear();
+                    r.reason = "操作状态已变化，自动切换未发出".into();
+                    v.status = r.reason.clone();
+                    v.rows = describe(c, &samples, &before);
+                    self.service.record(r);
+                    return Ok(v);
+                }
                 r.current = to.clone();
                 if let Err(e) = result {
+                    self.service.view.current.clear();
                     r.kind = "切换未确认".into();
                     r.reason = format!("{} · {e}", r.reason);
                     self.service.record(r);
@@ -244,11 +357,22 @@ impl Worker {
             v.level = 1;
             v.status = format!("全组异常 · {diag}");
             // Never carry a common outage into an otherwise isolated failure.
-            self.policy = Policy::default();
+            if c.guard() {
+                self.policy.clear_streak()
+            } else {
+                self.policy = Policy::default();
+            }
         }
         if r.reason.is_empty() {
             r.reason = v.status.clone();
         }
+        if r.shared_bad() > 1 && !all_failed {
+            let msg = format!(" · {} 个节点同时异常", r.shared_bad());
+            v.status.push_str(&msg);
+            r.reason.push_str(&msg);
+        }
+        self.service.view.recommendation =
+            suggest(c, &now, &samples, &self.service.view.quality).unwrap_or_default();
         self.service.view.current = now.clone();
         self.service.record(r);
         v.title = format!("节点选择 · {now}  ·  {}", &stamp()[11..]);
@@ -280,13 +404,18 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
     let file = home
         .logs
         .join(if shadow { "shadow.log" } else { "monitor.log" });
-    let service = Service::new(&home, shadow);
+    let mut service = Service::new(&home, shadow);
+    if !shadow {
+        service.listen(home.app.clone(), ctrl.clone());
+    }
     let mut w = Worker {
         service,
         home,
         control: ctrl.clone(),
         history: History::default(),
         policy: Policy::default(),
+        trial: Trial::default(),
+        next: None,
 
         shadow,
     };
@@ -306,8 +435,9 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
         &format!("NekoWatch {}  {mode}", clash_node_watch::VERSION),
     );
     while !ctrl.quit.load(SeqCst) {
-        let id = ctrl.generation.load(SeqCst);
         let loaded = Config::load(&w.home.data);
+        w.service.unlock_if_due(&ctrl, loaded.as_ref().ok(), unix());
+        let id = ctrl.generation.load(SeqCst);
         let active_cfg = loaded.as_ref().ok().cloned();
         let notice = match &loaded {
             Err(e) => Some(format!("{e}，已暂停")),
@@ -335,6 +465,8 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
                 last_notice = msg;
             }
             w.policy = Policy::default();
+            w.trial = Trial::default();
+            w.next = None;
             due = Instant::now();
         } else {
             let cfg = loaded?;
@@ -360,6 +492,8 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
                     w.service.event(&cfg, "系统", "监测恢复");
                 }
                 w.policy = Policy::default();
+                w.trial = Trial::default();
+                w.next = None;
                 previous = Some(cfg.clone());
                 seen = id;
                 last_notice.clear();
@@ -372,6 +506,11 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
                     Ok(view) => view,
                     Err(e) => {
                         w.policy = Policy::default();
+                        w.trial = Trial::default();
+                        w.next = None;
+                        w.service.view.recommendation.clear();
+                        w.service.view.quality.clear();
+                        w.service.view.follows_group = None;
                         if shadow {
                             return Err(e.context("只读检测未完成"));
                         }
@@ -396,7 +535,9 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
                 if shadow_rounds == Some(done) {
                     break;
                 }
-                if due <= Instant::now() {
+                if let Some((_, secs)) = w.next {
+                    due = Instant::now() + Duration::from_secs(secs.min(m.interval));
+                } else if due <= Instant::now() {
                     due = Instant::now() + Duration::from_secs(m.interval);
                 }
             }
@@ -407,6 +548,7 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
         } else {
             Duration::from_secs(2)
         };
+        w.service.view.next_check = w.next.map_or(String::new(), |(s, _)| s.to_owned());
         if last_notice.is_empty() {
             w.service.view.due =
                 unix() + due.saturating_duration_since(Instant::now()).as_secs() as i64;
@@ -418,4 +560,24 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
     }
     log(&file, previous.map_or(5, |c| c.log.max_size_mb), "监测退出").context("无法写入日志")?;
     Ok(())
+}
+
+#[tokio::test]
+async fn queued_locks_block_automatic_dispatch_during_probe() {
+    for remote in [true, false] {
+        let ctrl = Control::default();
+        assert!(ctrl.can_auto_switch(0));
+        let probe = async {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            ctrl.can_auto_switch(0)
+        };
+        let intent = async {
+            if remote {
+                ctrl.remote_lock.store(Request::LockFor(15).locks(), SeqCst);
+            } else {
+                assert!(ctrl.submit(Request::Lock(true)));
+            }
+        };
+        assert!(!tokio::join!(probe, intent).0);
+    }
 }

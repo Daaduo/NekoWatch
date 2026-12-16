@@ -67,13 +67,13 @@ impl Block {
     }
 }
 fn blocks(rows: &[Record], node: &str) -> Vec<Block> {
-    let count = rows.iter().filter(|r| r.sample()).count();
+    let count = rows.iter().filter(|r| r.regular()).count();
     if count == 0 {
         return vec![];
     }
     let n = count.min(120);
     let mut blocks = Vec::with_capacity(n);
-    for (i, r) in rows.iter().filter(|r| r.sample()).enumerate() {
+    for (i, r) in rows.iter().filter(|r| r.regular()).enumerate() {
         if i * n / count == blocks.len() {
             blocks.push(Block {
                 from: r.at,
@@ -125,9 +125,9 @@ impl SeriesCache {
                 part.clear();
             }
         };
-        for r in rows.iter().filter(|r| r.sample()) {
+        for r in rows.iter().filter(|r| r.regular()) {
             let v = r.values.get(node).copied();
-            if r.at - prev > r.interval as i64 + 20 || v.unwrap_or(0) == 0 {
+            if r.elapsed_since(prev).is_none() || v.unwrap_or(0) == 0 {
                 flush(&mut part);
             }
             match v {
@@ -145,9 +145,9 @@ impl SeriesCache {
             last: rows
                 .iter()
                 .rev()
-                .find(|r| r.sample())
+                .find(|r| r.regular())
                 .and_then(|r| r.values.get(node).map(|&v| (v, r.limit))),
-            rounds: rows.iter().filter(|r| r.sample()).count(),
+            rounds: rows.iter().filter(|r| r.regular()).count(),
             parts,
             failures,
         });
@@ -186,7 +186,15 @@ impl App {
         let multi = detail || self.compare;
         let current = self.observed().to_owned();
         let tight = self.dense || ui.ctx().screen_rect().height() < 735.;
-        let narrow = ui.available_width() < 710.;
+        let narrow = ui.available_width() < 786.;
+        let active = self.state.current.clone();
+        let line_color = |n: &str| {
+            if !multi || n == active {
+                c.blue
+            } else {
+                c.muted
+            }
+        };
         let names = if multi {
             self.cfg.names().cloned().collect::<Vec<_>>()
         } else {
@@ -222,6 +230,20 @@ impl App {
                             self.reset_plot = true;
                             self.hidden.clear();
                         }
+                    } else if narrow {
+                        let old = self.range;
+                        ComboBox::from_id_salt("period")
+                            .width(84.)
+                            .selected_text(RANGES[old].0)
+                            .show_ui(ui, |ui| {
+                                for (idx, (label, _)) in RANGES.iter().enumerate() {
+                                    ui.selectable_value(&mut self.range, idx, *label);
+                                }
+                            });
+                        if old != self.range {
+                            self.custom = None;
+                            self.span();
+                        }
                     } else if ranges(ui, c, &mut self.range, false) {
                         self.custom = None;
                         self.span();
@@ -232,7 +254,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     for n in &names {
                         let on = !self.hidden.contains(n);
-                        dot(ui, if on { c.node(n) } else { c.border });
+                        dot(ui, if on { line_color(n) } else { c.border });
                         let resp = ui.add(
                             Label::new(RichText::new(n).size(13.).color(if on {
                                 c.text
@@ -260,7 +282,7 @@ impl App {
             };
             let reset = std::mem::take(&mut self.reset_plot);
             let rows = self.visible();
-            if rows.iter().all(|r| !r.sample())
+            if rows.iter().all(|r| !r.regular())
                 || multi
                     && self.hidden.len() >= names.len()
                     && names.iter().all(|n| self.hidden.contains(n))
@@ -272,7 +294,7 @@ impl App {
                         small(
                             ui,
                             c,
-                            if rows.iter().all(|r| !r.sample()) {
+                            if rows.iter().all(|r| !r.regular()) {
                                 "这段时间没有测速记录，试试其他时间范围"
                             } else {
                                 "点击图例重新显示节点"
@@ -358,12 +380,12 @@ impl App {
             }
             ui.visuals_mut().widgets.noninteractive.fg_stroke.color = c.muted;
             ui.visuals_mut().widgets.noninteractive.bg_stroke.color = c.border;
-            let fill_layer = ui.painter().add(Shape::Noop);
+
             let result = plot.show(ui, |p| {
                 p.hline(
                     HLine::new("阈值", threshold)
                         .style(LineStyle::dashed_dense())
-                        .color(c.warn.gamma_multiply(0.72))
+                        .color(c.muted.gamma_multiply(0.72))
                         .allow_hover(false),
                 );
                 for r in rows
@@ -385,7 +407,7 @@ impl App {
                     if multi && self.hidden.contains(n) {
                         continue;
                     }
-                    let col = c.node(n);
+                    let col = line_color(n);
                     let series = self.series.get(rows, n);
                     for (idx, part) in series.parts.iter().enumerate() {
                         let name = format!("{n}-{idx}");
@@ -403,6 +425,11 @@ impl App {
                         } else {
                             p.line(
                                 Line::new(name, pts)
+                                    .style(if multi && n != &self.state.current {
+                                        LineStyle::dashed_dense()
+                                    } else {
+                                        LineStyle::Solid
+                                    })
                                     .color(col)
                                     .width(if !multi || n == &self.state.current {
                                         2.3
@@ -436,9 +463,9 @@ impl App {
                 let i = rows.partition_point(|r| r.at < time);
                 let snap = rows[i.saturating_sub(4)..(i + 4).min(rows.len())]
                     .iter()
-                    .filter(|r| r.sample())
+                    .filter(|r| r.regular())
                     .min_by_key(|r| r.at.abs_diff(time))?;
-                if time.abs_diff(snap.at) > snap.interval * 2 {
+                if time.abs_diff(snap.at) > snap.interval / 2 + 5 {
                     return None;
                 }
                 p.vline(
@@ -449,36 +476,9 @@ impl App {
                 Some(snap)
             });
             if !multi {
-                let series = self.series.get(rows, &current);
                 let tr = &result.transform;
                 let mask = tr.frame().intersect(ui.clip_rect());
-                let bottom = tr.position_from_point_y(0.);
-                let mut mesh = Mesh::default();
-                for part in &series.parts {
-                    for window in part.windows(2) {
-                        let [[t0, z0], [t1, z1]] = [window[0], window[1]];
-                        let x0 = tr.position_from_point_x(t0 - a as f64);
-                        let x1 = tr.position_from_point_x(t1 - a as f64);
-                        if x1 < mask.left() || x0 > mask.right() || x1 <= x0 {
-                            continue;
-                        }
-                        let base = mesh.vertices.len() as u32;
-                        for (x, z) in [(x0, z0), (x1, z1)] {
-                            let y = tr.position_from_point_y(z);
-                            let alpha = 0.08 + 0.23 * ((bottom - y) / height).clamp(0., 1.);
-                            mesh.colored_vertex(pos2(x, y), c.node(&current).gamma_multiply(alpha));
-                            mesh.colored_vertex(pos2(x, bottom), Color32::TRANSPARENT);
-                        }
-                        mesh.add_triangle(base, base + 1, base + 2);
-                        mesh.add_triangle(base + 1, base + 2, base + 3);
-                    }
-                }
-                if mask.is_positive() && !mesh.vertices.is_empty() {
-                    ui.painter()
-                        .with_clip_rect(mask)
-                        .set(fill_layer, Shape::mesh(mesh));
-                }
-                if let Some(r) = rows.iter().rev().find(|r| r.sample())
+                if let Some(r) = rows.iter().rev().find(|r| r.regular())
                     && let Some(&v) = r.values.get(&current)
                     && v > 0
                 {
@@ -487,8 +487,8 @@ impl App {
                         tr.position_from_point_y(v.into()),
                     );
                     let p = ui.painter().with_clip_rect(mask);
-                    let color = c.node(&current);
-                    p.circle_filled(pos, 7., color.gamma_multiply(0.25));
+                    let color = c.blue;
+
                     p.circle_filled(pos, 3.7, color);
                     p.circle_stroke(pos, 3.7, (1.4, c.surface));
                     if mask.contains(pos)
@@ -521,12 +521,51 @@ impl App {
                     }
                 }
             }
+            if multi {
+                let tr = &result.transform;
+                let mask = tr.frame().intersect(ui.clip_rect());
+                let p = ui.painter().with_clip_rect(mask);
+                let mut occupied = Vec::<Rect>::new();
+                for n in names.iter().filter(|n| !self.hidden.contains(*n)) {
+                    if let Some(row) = rows.iter().rev().find(|r| r.regular())
+                        && let Some(&ms) = row.values.get(n)
+                        && ms > 0
+                    {
+                        let pos = pos2(
+                            tr.position_from_point_x(x(row.at)),
+                            tr.position_from_point_y(ms as f64),
+                        );
+                        if !mask.contains(pos) {
+                            continue;
+                        }
+                        let col = line_color(n);
+                        p.circle_filled(pos, 3., col);
+                        let w = 108_f32.min(mask.width());
+                        let mut rect = Rect::from_min_size(
+                            pos2((pos.x - w - 6.).max(mask.left()), pos.y - 22.),
+                            vec2(w, 20.),
+                        );
+                        for dy in [0., 24., -22., 46., -44., 68., -66., 90.] {
+                            let test = rect.translate(vec2(0., dy));
+                            if mask.contains_rect(test)
+                                && !occupied.iter().any(|r| r.intersects(test))
+                            {
+                                rect = test;
+                                p.rect_filled(rect, 3, c.bg);
+                                clipped(&p, rect, &format!("{n}  {ms}"), col);
+                                occupied.push(rect);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(r) = result.inner {
                 result.response.on_hover_ui_at_pointer(|ui| {
                     ui.strong(dt(r.at, "%m-%d  %H:%M:%S"));
                     for n in names.iter().filter(|n| !multi || !self.hidden.contains(*n)) {
                         ui.horizontal(|ui| {
-                            dot(ui, c.node(n));
+                            dot(ui, line_color(n));
                             ui.label(format!("{n}    {}", latency(r, n)));
                         });
                     }
@@ -581,23 +620,13 @@ impl App {
     }
     fn health(&mut self, ui: &mut Ui) {
         let c = self.c;
-        let colors = if self.dark {
-            [
-                rgb(0x34c2a6),
-                rgb(0x387d82),
-                rgb(0xf8af5f),
-                rgb(0xfa737c),
-                c.border,
-            ]
-        } else {
-            [
-                rgb(0x13a688),
-                rgb(0x9ddccf),
-                rgb(0xf0ab4b),
-                rgb(0xdc525f),
-                c.border,
-            ]
-        };
+        let colors = [
+            c.border,
+            c.muted.gamma_multiply(0.58),
+            c.warn,
+            c.bad,
+            c.soft,
+        ];
         c.card().show(ui,|ui|{
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui|{
@@ -631,7 +660,7 @@ impl App {
                 let p=ui.painter();let y=r.center().y;
                 if res.hovered()||res.has_focus()||n==&self.state.current{p.rect_filled(r,6,c.tint);}
                 let l=r.left();
-                p.circle_filled(pos2(l+12.,y),4.,if self.hidden.contains(n){c.muted}else{c.node(n)});
+                p.circle_filled(pos2(l+12.,y),4.,if n==&self.state.current{c.blue}else{c.muted});
                 clipped(p,Rect::from_min_max(pos2(l+25.,r.top()),pos2(l+left-89.,r.bottom())),n,if n==&self.state.current{c.blue}else{c.text});
                 let ms=series.last;
                 let val=match ms{None=>"—".into(),Some((0,_))=>"失败".into(),Some((v,_))=>v.to_string()};
@@ -642,6 +671,7 @@ impl App {
                     let x=l+left+i as f32*w;
                     let rect=Rect::from_min_size(pos2(x,y-10.),vec2((w-1.).max(1.),20.));
                     p.rect_filled(rect,1,colors[b.class()]);
+                    if b.class()==4 {p.line_segment([rect.left_bottom(),rect.right_top()],(1.,c.muted));}
                 }
                 if let (Some(f),Some(e))=(matrix.first(),matrix.last()){
                     first=Some(f.from);last=Some(e.to);
@@ -721,7 +751,7 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             small(ui, c, "所选时段");
-            tag(ui, c, &format!("{} 次测量", count), c.blue);
+            tag(ui, c, &format!("常规 {count} 次"), c.blue);
             tag(
                 ui,
                 c,
@@ -738,10 +768,42 @@ impl App {
                 && let Some(first) = ranking.first()
             {
                 small(ui, c, "达标率最高");
-                dot(ui, c.node(first));
+
                 ui.add(Label::new(first).truncate()).on_hover_text(first);
             }
         });
+        ui.collapsing("采样覆盖与快速复核", |ui| {
+            small(
+                ui,
+                c,
+                "主图与达标率仅使用常规采样。使用时长按连续时间戳估算，断档及末轮不补时。",
+            );
+            for n in self.cfg.names() {
+                let s = &self.series.get(rows, n).stats;
+                small(
+                    ui,
+                    c,
+                    format!(
+                        "{n}    常规 {}    复核 {}    手动 {}    缺测 {}    断档 {}    使用 {} 秒",
+                        s.count, s.rechecks, s.manual, s.missing, s.gaps, s.active
+                    ),
+                );
+            }
+            for r in rows.iter().rev().filter(|r| !r.check.is_empty()).take(6) {
+                small(
+                    ui,
+                    c,
+                    format!(
+                        "{}   {}   {}   {}",
+                        dt(r.at, "%m-%d %T"),
+                        r.check,
+                        r.before,
+                        latency(r, &r.before)
+                    ),
+                );
+            }
+        });
+        self.period_quality(ui);
         self.health(ui);
         self.chart(ui, true);
         c.card().show(ui, |ui| {
@@ -830,7 +892,7 @@ impl App {
              let mut left=r.left();
              for (i,v) in s.bins.iter().enumerate(){
                  let w=r.width()*(*v as f32/s.count.max(1) as f32);
-                 if w>0.{ui.painter().rect_filled(Rect::from_min_size(pos2(left,r.top()),vec2(w,r.height())),1,[c.ok,c.blue,c.lines[3],c.warn,c.bad][i]);}
+                 if w>0.{ui.painter().rect_filled(Rect::from_min_size(pos2(left,r.top()),vec2(w,r.height())),1,[c.border,c.muted,c.text,c.warn,c.bad][i]);}
                  left+=w;
              }
              resp.on_hover_text(format!("≤250 ms   {}\n251–500   {}\n501–1000   {}\n>1000   {}\n失败   {}",s.bins[0],s.bins[1],s.bins[2],s.bins[3],s.bins[4]));
@@ -838,7 +900,7 @@ impl App {
              ui.spacing_mut().item_spacing.x=2.;let w=ui.available_width()/24.-2.;
              for (h,(cnt,g)) in hours.iter().copied().enumerate(){
                 let (r,resp)=ui.allocate_exact_size(vec2(w,22.),Sense::hover());
-                let fill=if cnt==0{c.soft}else{c.blue.gamma_multiply(0.08+0.92*g as f32/cnt as f32)};
+                let fill=if cnt==0{c.soft}else{c.muted.gamma_multiply(0.08+0.92*g as f32/cnt as f32)};
                 ui.painter().rect_filled(r,3,fill);
                 if h%3==0{text(ui.painter(),r.center().x,r.center().y,Align2::CENTER_CENTER,h,11.,if cnt>0&&g*10>=cnt*7&&!self.dark{Color32::WHITE}else{c.text});}
                 resp.on_hover_text(format!("{h:02} 时  ·  {} 次  ·  达标 {}",cnt,rate(g,cnt)));

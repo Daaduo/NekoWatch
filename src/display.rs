@@ -45,23 +45,49 @@ impl Preferences {
         Ok(())
     }
 }
-pub fn node_index(name: &str) -> usize {
-    match name {
-        "美国 1" => 1,
-        "美国 2" => 0,
-        "美国 3" => 2,
-        "美国 4" => 5,
-        other => {
-            other.bytes().fold(2166136261u32, |h, b| {
-                (h ^ u32::from(b)).wrapping_mul(16777619)
-            }) as usize
-                % 6
+#[derive(Copy, Clone)]
+pub struct Palette {
+    pub bg: u32,
+    pub card: u32,
+    pub soft: u32,
+    pub fg: u32,
+    pub muted: u32,
+    pub accent: u32,
+    pub on: u32,
+    pub tint: u32,
+    pub edge: u32,
+    pub good: u32,
+    pub bad: u32,
+    pub warn: u32,
+    pub nav: u32,
+}
+impl Palette {
+    pub fn new(dark: bool) -> Self {
+        let p = |light, night| if dark { night } else { light };
+        Self {
+            bg: p(0xfefefe, 0x1c1d1f),
+            card: p(0xfefefe, 0x1c1d1f),
+            nav: p(0xf4f4f5, 0x17181a),
+            soft: p(0xf5f5f6, 0x27282b),
+            fg: p(0x21232a, 0xf0f0f1),
+            muted: p(0x5b606c, 0xb2b5bf),
+            accent: p(0x6049bc, 0xb6a5ff),
+            on: p(0xffffff, 0x1b1532),
+            tint: p(0xefecfa, 0x302c40),
+            edge: p(0xdedfe4, 0x35363a),
+            good: p(0x227050, 0x82c8a5),
+            bad: p(0xb32933, 0xff898c),
+            warn: p(0x964508, 0xffbd76),
         }
     }
 }
 #[derive(Default, Clone, Debug)]
 pub struct Stats {
     pub count: usize,
+    pub rechecks: usize,
+    pub manual: usize,
+    pub missing: usize,
+    pub gaps: usize,
     pub ok: usize,
     pub good: usize,
     pub mean: f64,
@@ -78,7 +104,36 @@ pub fn stats(rows: &[Record], n: &str) -> Stats {
     let mut vals = vec![];
     let mut minute = i64::MIN;
     let mut hour = 0;
-    for r in rows.iter().filter(|r| r.sample()) {
+    let mut prev: Option<&Record> = None;
+    for r in rows {
+        if r.kind == "手动测速" {
+            st.manual += usize::from(r.values.contains_key(n));
+            continue;
+        }
+        if !r.sample() || r.kind == "切换未确认" {
+            prev = None;
+        } else {
+            if let Some(last) = prev {
+                if let Some(dt) = r.elapsed_since(last.at) {
+                    if last.current == n
+                        && r.before == n
+                        && last.values.contains_key(n)
+                        && r.values.contains_key(n)
+                    {
+                        st.active += dt;
+                    }
+                } else {
+                    st.gaps += 1;
+                }
+            }
+            prev = Some(r);
+        }
+        if !r.regular() {
+            st.rechecks +=
+                usize::from(r.sample() && !r.check.is_empty() && r.values.contains_key(n));
+            continue;
+        }
+        st.missing += usize::from(!r.values.contains_key(n));
         if let Some(&v) = r.values.get(n) {
             st.count += 1;
             if minute != r.at.div_euclid(60) {
@@ -91,9 +146,6 @@ pub fn stats(rows: &[Record], n: &str) -> Stats {
             }
             st.hours[hour].0 += 1;
             st.hours[hour].1 += usize::from(v > 0 && v <= r.limit);
-            if r.before == n && r.kind != "手动测速" {
-                st.active += r.interval as i64;
-            }
             st.bins[match v {
                 0 => 4,
                 1..=250 => 0,

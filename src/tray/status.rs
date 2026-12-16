@@ -126,7 +126,21 @@ pub fn tip(s: &DisplayState) -> String {
             tip += "\n暂无达标备选";
         }
         if s.bad > 0 {
-            tip += &format!("\n连续异常 {}/{}", s.bad, c.monitor.failure_threshold);
+            tip += &format!(
+                "\n连续异常 {}/{}",
+                s.bad,
+                if v.bad_limit > 0 {
+                    v.bad_limit
+                } else {
+                    c.monitor.failure_threshold
+                }
+            );
+        }
+        if v.locked && v.lock_until > 0 {
+            tip += &format!("\n锁定至 {}", dt(v.lock_until, "%T"));
+        }
+        if !v.next_check.is_empty() {
+            tip += &format!("\n{}", v.next_check);
         }
         tip += &format!(
             "\n{}  ·  每 {} 秒",
@@ -174,6 +188,11 @@ pub struct Alerts {
 }
 impl Alerts {
     pub fn event(&mut self, r: &Record, p: &Preferences) -> Option<Notice> {
+        if r.kind == "控制" && r.reason.starts_with("定时锁定到期") {
+            return p
+                .switches
+                .then(|| Notice("NekoWatch · 锁定到期", r.reason.clone(), false));
+        }
         if r.switched() {
             self.fault = None;
             self.last_unconfirmed = None;
