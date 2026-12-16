@@ -328,6 +328,24 @@ impl Tray {
                     p.hide(false);
                 }
             }
+            Action::Theme(id) => {
+                let mut opts = Preferences::load(&home.data);
+                opts.theme = id;
+                match opts.save(&home.data) {
+                    Ok(()) => {
+                        self.opts = opts;
+                        if let Some(panel) = &mut self.panel {
+                            panel.refresh_palette(&home.data, &self.opts);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(panel) = &mut self.panel {
+                            panel.process(Action::Cancel, s, ctrl);
+                            panel.message(format!("保存主题失败 · {e}"), false);
+                        }
+                    }
+                }
+            }
             Action::Exit => ctrl.stop(),
             Action::Tools(t) => {
                 if let Some(p) = &mut self.panel {
@@ -441,6 +459,8 @@ impl Tray {
             }
             let s = ctrl.display.lock().unwrap().clone();
             match m {
+                // Animation frames only repaint the Mini. They never poll, measure or notify.
+                WM_TIMER if msg.wParam == panel::MOTION_TIMER => {}
                 WM_TIMER | RESTORE => {
                     if m == RESTORE {
                         let size = panel::icon_scale(self.hwnd);

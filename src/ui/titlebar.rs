@@ -21,7 +21,7 @@ pub fn route(hwnd: HWND, page: usize) {
 pub fn take_page() -> Option<usize> {
     PAGE.with(Cell::take)
 }
-const HEIGHT: f32 = 44.;
+const HEIGHT: f32 = 62.;
 const KEY: f32 = 46.;
 thread_local! {
     static PAGE:Cell<Option<usize>>=const{Cell::new(None)};
@@ -222,45 +222,34 @@ impl App {
         let zoom = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         TopBottomPanel::top("shell")
             .exact_height(HEIGHT)
+            .show_separator_line(false)
             .frame(Frame::new().fill(c.bg))
             .show(ctx, |ui| {
                 let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
                 let mid = r.center().y;
                 let edge = r.right() - 3. * KEY;
                 let p = ui.painter();
-                let logo = pos2(32., mid);
-                p.image(
-                    self.logo.id(),
-                    Rect::from_center_size(logo, Vec2::splat(32.)),
-                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                    Color32::WHITE,
-                );
+                let x = if self.wizard.is_some() {
+                    p.rect_filled(r.with_max_x(setup::rail_width(ctx)), 0, c.nav);
+                    p.image(
+                        self.logo.id(),
+                        Rect::from_center_size(pos2(34., mid), Vec2::splat(36.)),
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                    60.
+                } else {
+                    r.left() + 26.
+                };
                 label_at(
                     p,
-                    pos2(55., mid),
+                    pos2(x, mid),
                     Align2::LEFT_CENTER,
                     "NekoWatch",
-                    16.5,
+                    20.,
                     c.text,
                 );
-                p.vline(171., (mid - 8.)..=(mid + 8.), (1., c.border));
-                if self.wizard.is_some() {
-                    text(p, 190., mid, Align2::LEFT_CENTER, "初始配置", 13.5, c.text);
-                } else {
-                    text(p, 190., mid, Align2::LEFT_CENTER, "节点选择", 13.5, c.text);
-                    if (self.connected || self.preview) && !self.state.current.is_empty() {
-                        p.circle_filled(pos2(264., mid), 3.6, c.blue);
-                        clipped(
-                            p,
-                            Rect::from_min_size(pos2(275., mid - 11.), vec2(145., 22.)),
-                            &self.state.current,
-                            c.text,
-                        );
-                    }
-                    if self.cfg != self.draft && !matches!(self.page, 1 | 4 | 5) {
-                        p.circle_filled(pos2(432., mid), 3.4, c.warn);
-                        text(p, 442., mid, Align2::LEFT_CENTER, "未保存", 12., c.warn);
-                    }
+                if self.wizard.is_none() {
                     let paused = self.state.paused || !self.cfg.monitor.enabled;
                     let (state, col) = if self.preview {
                         ("历史预览", c.muted)
@@ -278,46 +267,29 @@ impl App {
                         ("监测中", c.ok)
                     };
 
-                    let (conn, tc) = if self.preview {
-                        ("历史预览", c.muted)
-                    } else if self.connected {
-                        ("后台已连接", c.ok)
-                    } else {
-                        ("后台未连接", c.bad)
-                    };
-                    let status = if self.connected && !paused && self.state.due > 0 {
-                        let t = self.state.due - now();
-                        if t <= 0 {
-                            format!("{state}    检测中…")
-                        } else {
-                            format!(
-                                "{state}    {t} 秒后{}",
-                                if self.state.next_check.is_empty() {
-                                    "检测"
-                                } else {
-                                    "复核"
-                                }
-                            )
-                        }
-                    } else if self.preview || !self.connected {
-                        String::new()
-                    } else {
-                        state.to_owned()
-                    };
+                    p.circle_filled(pos2(x + 164., mid), 3.8, col);
+                    label_at(p, pos2(x + 178., mid), Align2::LEFT_CENTER, state, 14., col);
                     text(
                         p,
-                        edge - 129.,
+                        x + 275.,
                         mid,
-                        Align2::RIGHT_CENTER,
-                        status,
-                        13.,
-                        if col == c.ok { c.muted } else { col },
+                        Align2::LEFT_CENTER,
+                        format!("每 {} 秒检测", self.cfg.monitor.interval),
+                        14.,
+                        c.muted,
                     );
-                    p.circle_filled(pos2(edge - 103., mid), 3.4, tc);
-                    text(p, edge - 22., mid, Align2::RIGHT_CENTER, conn, 13., tc);
+                    if self.cfg != self.draft {
+                        text(
+                            p,
+                            edge - 18.,
+                            mid,
+                            Align2::RIGHT_CENTER,
+                            "未保存",
+                            13.,
+                            c.warn,
+                        );
+                    }
                 }
-                p.vline(edge, (mid - 8.)..=(mid + 8.), (1., c.border));
-                p.hline(r.x_range(), r.bottom() - 0.5, (1., c.border));
                 if !HOOK.with(Cell::get) {
                     let drag = ui.interact(
                         r.with_max_x(edge),

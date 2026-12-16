@@ -11,7 +11,8 @@ fn number<T: egui::emath::Numeric>(
     unit: &str,
 ) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(105., 31.), Sense::hover());
+        let width = (ui.available_width() - 146.).clamp(94., 146.);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 31.), Sense::hover());
         text(
             ui.painter(),
             rect.left(),
@@ -21,7 +22,10 @@ fn number<T: egui::emath::Numeric>(
             14.,
             c.text,
         );
-        ui.add_sized([100., 31.], DragValue::new(v).range(range).speed(1.));
+        ui.add_sized(
+            [(ui.available_width() - 52.).clamp(58., 120.), 31.],
+            DragValue::new(v).range(range).speed(1.),
+        );
         small(ui, c, unit);
     });
 }
@@ -37,8 +41,33 @@ fn row_label(ui: &mut Ui, c: Colors, name: &str, value: impl Into<String>) {
             13.,
             c.muted,
         );
-        ui.label(value.into());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(value.into());
+        });
     });
+}
+fn detail_title(ui: &mut Ui, c: Colors, title: &str) {
+    let galley = ui.painter().layout_no_wrap(title.into(), font(23.), c.text);
+    let w = (galley.size().x + 6.).min(ui.available_width() - 155.);
+    let (r, res) = ui.allocate_exact_size(vec2(w, 34.), Sense::hover());
+    let y = r.center().y - galley.size().y / 2.;
+    ui.painter()
+        .with_clip_rect(r.intersect(ui.clip_rect()))
+        .galley(pos2(r.left(), y), galley, c.text);
+    res.on_hover_text(title);
+}
+fn matches_query(r: &Record, q: &str) -> bool {
+    q.is_empty()
+        || format!(
+            "{} {} {} {} {}",
+            r.current,
+            r.before,
+            r.reason,
+            r.kind,
+            dt(r.at, "%F %T")
+        )
+        .to_lowercase()
+        .contains(q)
 }
 fn matches_record(r: &Record, filter: usize) -> bool {
     match filter {
@@ -54,13 +83,211 @@ fn matches_record(r: &Record, filter: usize) -> bool {
 }
 
 impl App {
-    pub fn nodes(&mut self, ui: &mut Ui) {
+    fn detail_columns(&mut self, ui: &mut Ui, node: bool, detail: impl FnOnce(&mut Self, &mut Ui)) {
         let c = self.c;
-        c.card().show(ui, |ui| {
+        let w = ui.available_width();
+        let side = (w * 0.32).clamp(235., 356.);
+        let gap = ui.spacing().item_spacing.x;
+        let h = (ui.ctx().screen_rect().height() - 119.).max(400.);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(side, h), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(side);
+                ui.label(RichText::new(if node { "监测名单" } else { "切换记录" }).font(font(22.)));
+                if node {
+                    ui.add_sized(
+                        [side, 35.],
+                        TextEdit::singleline(&mut self.detail_query)
+                            .margin(Margin::symmetric(10, 9))
+                            .hint_text("搜索节点名称"),
+                    );
+                }
+                ScrollArea::vertical()
+                    .id_salt(("items", node))
+                    .max_height(h - if node { 141. } else { 42. })
+                    .show(ui, |ui| {
+                        let mut item =
+                            |title: &str, hint: &str, picked: bool, value: Option<&str>| {
+                                let (r, res) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), if node { 76. } else { 65. }),
+                                    Sense::click(),
+                                );
+                                let progress = hover_amount(ui, &res);
+                                let p = ui.painter();
+                                p.rect_filled(
+                                    r,
+                                    10,
+                                    if picked {
+                                        c.tint
+                                    } else {
+                                        c.bg.lerp_to_gamma(c.soft, progress)
+                                    },
+                                );
+                                let mut area = r.shrink2(vec2(13., 6.));
+                                if let Some(v) = value {
+                                    let col = match self
+                                        .state
+                                        .last
+                                        .as_ref()
+                                        .and_then(|r| r.values.get(title))
+                                    {
+                                        Some(&0) => c.bad,
+                                        Some(&x) if x > self.cfg.monitor.max_latency => c.warn,
+                                        _ => c.ok,
+                                    };
+                                    label_at(
+                                        p,
+                                        pos2(area.right(), area.center().y - 14.),
+                                        Align2::RIGHT_CENTER,
+                                        v,
+                                        14.,
+                                        if col == c.ok { c.text } else { col },
+                                    );
+                                    dashboard::spark(
+                                        p,
+                                        Rect::from_min_size(
+                                            pos2(area.right() - 85., area.center().y + 2.),
+                                            vec2(84., 24.),
+                                        ),
+                                        self.recent_samples(),
+                                        title,
+                                        col,
+                                    );
+                                    area.max.x -= 90.;
+                                }
+                                clipped(p, area.with_max_y(area.center().y), title, c.text);
+                                clipped(
+                                    p,
+                                    area.with_min_y(area.center().y),
+                                    hint,
+                                    if picked { c.accent } else { c.muted },
+                                );
+                                res.on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(format!("{title}   {hint}"))
+                                    .clicked()
+                            };
+                        if node {
+                            let search = self.detail_query.trim().to_lowercase();
+                            let mut selected = None;
+                            for n in self
+                                .cfg
+                                .names()
+                                .filter(|n| n.to_lowercase().contains(&search))
+                            {
+                                let value = self.state.last.as_ref().map_or_else(
+                                    || "—".into(),
+                                    |r| {
+                                        if r.values.get(n) == Some(&0) {
+                                            "失败".into()
+                                        } else {
+                                            latency(r, n)
+                                        }
+                                    },
+                                );
+                                let status = if n == &self.state.current {
+                                    "当前在用"
+                                } else if self.cfg.nodes.primary.contains(n) {
+                                    "优先节点"
+                                } else {
+                                    "备用节点"
+                                };
+                                if item(
+                                    n,
+                                    status,
+                                    self.node_detail.as_ref() == Some(n),
+                                    Some(&value),
+                                ) {
+                                    selected = Some(n.clone());
+                                }
+                            }
+                            if let Some(n) = selected {
+                                self.node_detail = Some(n);
+                            }
+                        } else {
+                            let mut selected = None;
+                            let query = self.find.trim().to_lowercase();
+                            for r in self
+                                .events
+                                .iter()
+                                .filter(|r| {
+                                    matches_record(r, self.filter) && matches_query(r, &query)
+                                })
+                                .skip(self.period * 12)
+                                .take(12)
+                            {
+                                let name = format!("{}   ·   {}", dt(r.at, "%H:%M:%S"), r.kind);
+                                let hint = format!("{}   →   {}", r.before, r.current);
+                                if item(
+                                    &name,
+                                    &hint,
+                                    self.selected
+                                        .as_ref()
+                                        .is_some_and(|s| s.at == r.at && s.kind == r.kind),
+                                    None,
+                                ) {
+                                    selected = Some(r.clone());
+                                }
+                            }
+                            if let Some(r) = selected {
+                                self.selected = Some(r);
+                            }
+                        }
+                    });
+                if node && ui.link("管理分组与顺序    ›").clicked() {
+                    self.node_detail = None;
+                }
+            });
+            let (r, _) = ui.allocate_exact_size(vec2(1., h), Sense::hover());
+            ui.painter().rect_filled(r, 0, c.border);
+            let right = w - side - 1. - 2. * gap;
+            ui.allocate_ui_with_layout(vec2(right, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(right);
+                ui.spacing_mut().item_spacing.y = 9.;
+                Frame::new()
+                    .inner_margin(Margin::symmetric(14, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let corner = ui.cursor().min;
+                        let close = Rect::from_min_size(
+                            pos2(ui.max_rect().right() - 34., corner.y),
+                            vec2(34., 30.),
+                        );
+                        let exit = ui
+                            .put(
+                                close,
+                                Button::new(RichText::new("×").color(c.muted).size(22.))
+                                    .frame(false),
+                            )
+                            .on_hover_text("关闭")
+                            .clicked();
+                        ui.scope_builder(
+                            UiBuilder::new()
+                                .max_rect(Rect::from_min_max(corner, ui.max_rect().max)),
+                            |ui| detail(self, ui),
+                        );
+                        if exit || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            self.node_detail = None;
+                            self.selected = None;
+                        }
+                    });
+            });
+        });
+    }
+    pub fn nodes(&mut self, ui: &mut Ui) {
+        if self.node_detail.is_some() {
+            self.detail_columns(ui, true, Self::node_drawer);
+            if self.node_detail.is_none() && self.custom.take().is_some() {
+                self.span();
+            }
+            return;
+        }
+
+        let c = self.c;
+        Frame::new().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                heading(ui, c, 1, "监测名单");
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("节点管理").font(font(22.)));
                 small(ui, c, format!("{} / 16", self.draft.names().count()));
+                ui.add_space((ui.available_width() - 355.).max(0.));
                 let mut names: Vec<_> = self
                     .state
                     .all
@@ -72,6 +299,7 @@ impl App {
                 if !names.contains(&self.pick) {
                     self.pick.clear();
                 }
+                ui.spacing_mut().interact_size.y = 36.;
                 ComboBox::from_id_salt("nodepick")
                     .width(193.)
                     .selected_text(if self.pick.is_empty() {
@@ -90,17 +318,21 @@ impl App {
                 if ui
                     .add_enabled(
                         !self.pick.is_empty() && self.draft.names().count() < 16,
-                        Button::new("添加至备用"),
+                        Button::new(RichText::new("添加至备用").color(c.on_accent))
+                            .fill(c.action())
+                            .min_size(vec2(135., 36.)),
                     )
                     .clicked()
                 {
                     self.draft.nodes.backup.push(std::mem::take(&mut self.pick));
                 }
             });
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 35.;
                 ui.add(
                     TextEdit::singleline(&mut self.node_query)
-                        .desired_width(150.)
+                        .margin(Margin::symmetric(10, 9))
+                        .desired_width(ui.available_width() * 0.32)
                         .hint_text("搜索节点名称"),
                 );
                 for (i, t) in ["全部节点", "异常", "使用中"].iter().enumerate() {
@@ -108,18 +340,17 @@ impl App {
                         self.node_filter = i;
                     }
                 }
-                ui.separator();
-                for (i, t) in ["名单顺序", "延迟优先", "达标率优先", "稳定评分"]
-                    .iter()
-                    .enumerate()
-                {
-                    if segment(ui, c, t, self.node_sort == i) {
-                        self.node_sort = i;
-                    }
-                }
-                if (!self.node_query.is_empty() || self.node_sort != 0 || self.node_filter != 0)
-                    && segment(ui, c, "清除", false)
-                {
+                ui.add_space((ui.available_width() - 240.).max(0.));
+                let orders = ["名单顺序", "延迟优先", "达标率优先", "稳定评分"];
+                ComboBox::from_id_salt("node-order")
+                    .width(145.)
+                    .selected_text(orders[self.node_sort])
+                    .show_ui(ui, |ui| {
+                        for (i, t) in orders.iter().enumerate() {
+                            ui.selectable_value(&mut self.node_sort, i, *t);
+                        }
+                    });
+                if button(ui, c, "清除", false) {
                     self.node_query.clear();
                     self.node_sort = 0;
                     self.node_filter = 0;
@@ -137,7 +368,8 @@ impl App {
         .iter()
         .enumerate()
         {
-            c.card().show(ui, |ui| {
+            ui.add_space(10.);
+            Frame::new().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.add_space(2.);
@@ -203,7 +435,21 @@ impl App {
                     if !list.is_empty() && items.is_empty() {
                         small(ui, c, "该组没有匹配的节点");
                     }
-                    for (i, n, _, stats) in items {
+                    let nw=(ui.available_width()-667.).clamp(125.,290.);
+                    if !items.is_empty(){
+                        let (r,_)=ui.allocate_exact_size(vec2(ui.available_width(),32.),Sense::hover());
+                        let p=ui.painter();
+                        p.rect_filled(r,6,c.soft);
+                        let x=r.left()+44.;
+                        let y=r.center().y;
+                        text(p,x,y,Align2::LEFT_CENTER,"节点名称",12.,c.muted);
+                        for (dx,label) in [(65.,"1 小时趋势"),(185.,"当前延迟"),(308.,"达标率 / P95"),(422.,"稳定评分")]{
+                            text(p,x+nw+dx,y,Align2::CENTER_CENTER,label,12.,c.muted);
+                        }
+                        text(p,r.right()-81.,y,Align2::CENTER_CENTER,"操作",12.,c.muted);
+                    }
+                    let progress=reveal(ui.ctx(),if idx==0{"primary-nodes"}else{"backup-nodes"},(self.node_filter,self.node_sort,&self.node_query,items.len()),0.44);
+                    for (order,(i, n, _, stats)) in items.into_iter().enumerate() {
                         let mut menu = |ui: &mut Ui| {
                             ui.set_min_width(110.);
                             for (enabled, label, to) in [
@@ -235,11 +481,12 @@ impl App {
                         let active = n == &self.state.current;
                         let tracked = self.state.available.contains(n);
                         let board = Frame::new()
-                            .inner_margin(Margin::symmetric(12, 5))
-                            .fill(if active { c.soft } else { c.bg })
-                            .corner_radius(4)
+                            .inner_margin(Margin::symmetric(12, 9))
+                            .fill(c.bg)
+                            .corner_radius(8)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
+                                ui.multiply_opacity(stagger(ui,progress,order));
                                 ui.horizontal(|ui| {
                                     let (r, res) =
                                         ui.allocate_exact_size(vec2(22., 29.), Sense::drag());
@@ -261,18 +508,14 @@ impl App {
 
                                     let (name_area, name) = ui.allocate_exact_size(
                                         vec2(
-                                            if ui.available_width() > 800. {
-                                                150.
-                                            } else {
-                                                102.
-                                            },
+                                            nw,
                                             30.,
                                         ),
                                         Sense::click(),
                                     );
                                     clipped(
                                         ui.painter(),
-                                        name_area,
+                                        if active || !tracked {name_area.with_max_x(name_area.right()-60.)}else{name_area},
                                         n,
                                         if name.hovered() { c.blue } else { c.text },
                                     );
@@ -282,10 +525,20 @@ impl App {
                                         .on_hover_cursor(CursorIcon::PointingHand)
                                         .clicked()
                                     {
+                                        self.detail_query.clear();
                                         self.node_detail = Some(n.clone());
                                     }
+                                    if active || !tracked {
+                                        let badge=Rect::from_center_size(pos2(name_area.right()-28.,name_area.center().y),vec2(52.,24.));
+                                        ui.painter().rect_filled(badge,12,c.tint);
+                                        let status=if tracked{"在用"}else if self.state.all.contains(n){"待保存"}else{"未发现"};
+                                        text(ui.painter(),badge.center().x,badge.center().y,Align2::CENTER_CENTER,status,12.,c.accent);
+                                    }
                                     let bad=stats.count-stats.good;
-                                    ui.add_sized([99.,31.],Label::new(RichText::new(format!("1h 异常 {bad}")).color(if bad>0{c.warn}else{c.muted})));
+                                    let (spark_rect,spark_response)=ui.allocate_exact_size(vec2(116.,31.),Sense::hover());
+                                    let recent=&self.history[self.history.partition_point(|v|v.at<now()-3600)..];
+                                    dashboard::spark(ui.painter(),spark_rect.shrink2(vec2(6.,4.)),recent,n,if bad>0{c.warn}else if active{c.accent}else{c.ok});
+                                    spark_response.on_hover_text(format!("近 1 小时共 {} 次，异常 {bad} 次",stats.count));
                                     let measured = self.state.last.as_ref();
                                     let ms = measured.and_then(|r| r.values.get(n).copied());
                                     let val = measured.map_or("—".to_owned(), |r| latency(r, n));
@@ -296,45 +549,16 @@ impl App {
                                     };
                                     ui.add_sized(
                                         [99., 31.],
-                                        Label::new(RichText::new(val.clone()).color(col))
+                                        Label::new(RichText::new(val.clone()).font(font(14.)).color(if col==c.text && active {c.blue}else{col}))
                                             .truncate(),
                                     )
                                     .on_hover_text(val);
-                                    if let Some(score)=self.state.quality.get(n) {
-                                        let best=self.state.recommendation==*n && !self.stale() && !self.state.paused;
-                                        let label=if best{format!("优选 {score}")}else{format!("{score} 分")};
-                                        ui.label(RichText::new(label).color(if best{c.blue}else{c.muted})).on_hover_text("本次测速与最近最多 9 轮自动采样的稳定评分。分数越高越稳定，优选仅供参考。");
-                                    }
-                                    if ui.available_width() > 486. {
-                                        small(
-                                            ui,
-                                            c,
-                                            format!(
-                                                "1 小时达标 {}   ·   P95  {} ms",
-                                                rate(stats.good, stats.count),
-                                                overview::readable(stats.p95)
-                                            ),
-                                        );
-                                    }
-                                    if active {
-                                        tag(ui, c, "使用中", c.ok);
-                                    }
-                                    if !tracked {
-                                        small(
-                                            ui,
-                                            c,
-                                            if self.state.all.contains(n) {
-                                                "待保存"
-                                            } else {
-                                                "未发现"
-                                            },
-                                        );
-                                    }
+                                    let best=self.state.recommendation==*n && !self.stale() && !self.state.paused;
+                                    let label=self.state.quality.get(n).map_or("—".to_owned(),|score|if best {format!("优选 {score}")}else{format!("{score} 分")});
+                                    ui.add_sized([120.,31.],Label::new(RichText::new(format!("{} / {}",rate(stats.good,stats.count),overview::readable(stats.p95))).size(13.).color(c.muted)));
+                                    ui.add_sized([86.,31.],Label::new(RichText::new(label).color(if best {c.ok}else{c.muted}))).on_hover_text("本次测速与最近最多 9 轮自动采样的稳定评分。分数越高越稳定，优选仅供参考。");
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.menu_button("更多", &mut menu);
-                                        if button(ui, c, "详情", false) {
-                                            self.node_detail = Some(n.clone());
-                                        }
+                                        ui.menu_button("…", &mut menu).response.on_hover_text("更多");
                                         if ui
                                             .add_enabled(
                                                 self.connected
@@ -345,7 +569,7 @@ impl App {
                                                         .state
                                                         .available
                                                         .contains(&self.state.current),
-                                                Button::new("切换"),
+                                                Button::new(RichText::new(if active {"在用"} else {"切换"}).color(c.accent)).frame(false),
                                             )
                                             .clicked()
                                         {
@@ -354,9 +578,14 @@ impl App {
                                                 to: n.clone(),
                                             });
                                         }
+                                        if ui.add(Button::new(RichText::new("详情").color(c.accent)).frame(false)).clicked() {
+                                            self.detail_query.clear();
+                                            self.node_detail=Some(n.clone());
+                                        }
                                     });
                                 });
                             });
+                        ui.painter().hline(board.response.rect.x_range(),board.response.rect.bottom()+2.,(1.,c.border.gamma_multiply(0.62)));
                         if let Some(moving) = self.drag.clone()
                             && board
                                 .response
@@ -384,6 +613,24 @@ impl App {
                 }
             });
         }
+        ui.add_space(12.);
+        ui.horizontal(|ui| {
+            small(
+                ui,
+                c,
+                "筛选和排序仅用于查看，清除后可拖动节点更改优先顺序。",
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.cfg.nodes != self.draft.nodes {
+                    ui.colored_label(c.warn, "名单待保存");
+                } else if self.connected
+                    && !self.conflict
+                    && self.cfg.names().all(|n| self.state.available.contains(n))
+                {
+                    ui.colored_label(c.ok, "名单与后台一致");
+                }
+            });
+        });
         if ui.input(|q| q.pointer.any_released()) {
             self.drag = None;
         }
@@ -400,110 +647,186 @@ impl App {
                 group.insert(i.min(group.len()), v);
             }
         }
-        if let Some(n) = self.node_detail.clone() {
-            let s = &self.series.get(self.visible(), &n).stats;
-            let modal = Modal::new(Id::new("detail"))
-                .area(
-                    Modal::default_area(Id::new("detail"))
-                        .anchor(Align2::RIGHT_CENTER, vec2(-14., 10.)),
+    }
+    fn node_drawer(&mut self, ui: &mut Ui) {
+        let Some(n) = self.node_detail.clone() else {
+            return;
+        };
+        let c = self.c;
+        ui.horizontal(|ui| {
+            detail_title(ui, c, &n);
+            if self.state.current == n {
+                tag(ui, c, "当前在用", c.ok);
+            }
+        });
+        ui.horizontal(|ui| {
+            if let Some(last) = &self.state.last {
+                let v = last.values.get(&n).copied();
+                let value = match v {
+                    Some(0) => "失败".into(),
+                    Some(x) => x.to_string(),
+                    None => "—".into(),
+                };
+                ui.label(
+                    RichText::new(value)
+                        .font(digits(self.tray_options.digits, 54.))
+                        .color(if self.stale() { c.muted } else { c.accent }),
                 )
-                .frame(c.card().inner_margin(20))
-                .show(ui.ctx(), |ui| {
-                    ui.set_width(426.);
-                    ui.spacing_mut().item_spacing.y = 8.;
-                    heading(ui, c, 1, &format!("{n}  ·  节点详情"));
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 78.), Sense::hover());
-                    ui.painter().rect_filled(r, 10, c.soft);
-                    dashboard::spark(
-                        ui.painter(),
-                        r.shrink(10.),
-                        self.recent_samples(),
-                        &n,
-                        c.blue,
-                    );
-                    small(ui, c, "近 15 分钟趋势");
-                    rule(ui, c);
-                    row_label(
-                        ui,
-                        c,
-                        "样本",
-                        format!(
-                            "{} 次  ·  {}",
-                            s.count,
-                            if self.custom.is_some() {
-                                "自定义"
-                            } else {
-                                RANGES[self.range].0
-                            }
-                        ),
-                    );
-                    row_label(
-                        ui,
-                        c,
-                        "响应率 / 达标率",
-                        format!("{} / {}", rate(s.ok, s.count), rate(s.good, s.count)),
-                    );
-                    if s.ok > 0 {
-                        row_label(
-                            ui,
-                            c,
-                            "最低 / 均值 / 最高",
-                            format!("{} / {:.0} / {} ms", s.min, s.mean, s.max),
-                        );
-                        row_label(
-                            ui,
-                            c,
-                            "P95 / 抖动",
-                            format!(
-                                "{} / {} ms",
-                                s.p95,
-                                s.jitter.map_or("—".into(), |v| format!("{v:.0}"))
-                            ),
-                        );
-                    }
-                    let events = self.visible().iter().filter(|r| r.switched());
-                    row_label(
-                        ui,
-                        c,
-                        "切入 / 切出",
-                        format!(
-                            "{} / {} 次",
-                            events.clone().filter(|r| r.current == n).count(),
-                            events.filter(|r| r.before == n).count()
-                        ),
-                    );
-                    row_label(ui, c, "使用时长估算", format!("{} 分钟", s.active / 60));
-                    let last = self
-                        .visible()
-                        .iter()
-                        .rev()
-                        .find(|r| r.values.get(&n).is_some_and(|v| *v == 0 || *v > r.limit));
-                    row_label(
-                        ui,
-                        c,
-                        "上次异常",
-                        last.map_or("—".into(), |r| {
-                            format!("{}  ·  {}", dt(r.at, "%m-%d %H:%M:%S"), latency(r, &n))
-                        }),
-                    );
-                    if button(ui, c, "关闭", true) {
-                        self.node_detail = None;
-                    }
-                });
-            if modal.should_close() {
-                self.node_detail = None;
+                .on_hover_text(latency(last, &n));
+                if v.is_some_and(|x| x > 0) {
+                    small(ui, c, "ms");
+                }
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                small(ui, c, "近 15 分钟趋势")
+            });
+        });
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 102.), Sense::hover());
+        let graph = r.with_max_y(r.bottom() - 22.).shrink2(vec2(7., 3.));
+        for t in [0., 0.5, 1.] {
+            ui.painter().hline(
+                graph.x_range(),
+                graph.top() + t * graph.height(),
+                (1., c.border.gamma_multiply(0.75)),
+            );
+        }
+        let recent = self.recent_samples();
+        dashboard::spark(ui.painter(), graph, recent, &n, c.blue);
+        if let (Some(first), Some(last)) = (
+            recent.iter().find(|r| r.regular()),
+            recent.iter().rev().find(|r| r.regular()),
+        ) {
+            for i in 0..4 {
+                let x = graph.left() + graph.width() * i as f32 / 3.;
+                text(
+                    ui.painter(),
+                    x,
+                    r.bottom() - 9.,
+                    match i {
+                        0 => Align2::LEFT_CENTER,
+                        3 => Align2::RIGHT_CENTER,
+                        _ => Align2::CENTER_CENTER,
+                    },
+                    dt(first.at + (last.at - first.at) * i / 3, "%H:%M"),
+                    12.,
+                    c.muted,
+                );
             }
         }
+        ui.horizontal(|ui| {
+            for (index, (label, _)) in RANGES.iter().enumerate().take(4) {
+                if segment(ui, c, label, self.custom.is_none() && self.range == index) {
+                    self.range = index;
+                    self.custom = None;
+                    self.span();
+                }
+            }
+            ui.menu_button("自定义", |ui| {
+                ui.horizontal(|ui| self.date_query(ui));
+            });
+        });
+        ui.add_space(5.);
+        let s = &self.series.get(self.visible(), &n).stats;
+        row_label(
+            ui,
+            c,
+            "样本",
+            format!(
+                "{} 次  ·  {}",
+                s.count,
+                if self.custom.is_some() {
+                    "自定义"
+                } else {
+                    RANGES[self.range].0
+                }
+            ),
+        );
+        row_label(
+            ui,
+            c,
+            "响应率 / 达标率",
+            format!("{} / {}", rate(s.ok, s.count), rate(s.good, s.count)),
+        );
+        if s.ok > 0 {
+            row_label(
+                ui,
+                c,
+                "最低 / 均值 / 最高",
+                format!("{} / {:.0} / {} ms", s.min, s.mean, s.max),
+            );
+            row_label(
+                ui,
+                c,
+                "P95 / 抖动",
+                format!(
+                    "{} / {} ms",
+                    s.p95,
+                    s.jitter.map_or("—".into(), |v| format!("{v:.0}"))
+                ),
+            );
+        }
+        let events = self.visible().iter().filter(|r| r.switched());
+        row_label(
+            ui,
+            c,
+            "切入 / 切出",
+            format!(
+                "{} / {} 次",
+                events.clone().filter(|r| r.current == n).count(),
+                events.filter(|r| r.before == n).count()
+            ),
+        );
+        row_label(ui, c, "使用时长估算", format!("{} 分钟", s.active / 60));
+        let last = self
+            .visible()
+            .iter()
+            .rev()
+            .find(|r| r.values.get(&n).is_some_and(|v| *v == 0 || *v > r.limit));
+        row_label(
+            ui,
+            c,
+            "上次异常",
+            last.map_or("—".into(), |r| {
+                format!("{}  ·  {}", dt(r.at, "%m-%d %H:%M:%S"), latency(r, &n))
+            }),
+        );
     }
     pub fn records(&mut self, ui: &mut Ui) {
+        if self.selected.is_some() {
+            self.detail_columns(ui, false, Self::event_drawer);
+            return;
+        }
         let c = self.c;
         let rows = self.events.clone();
-        self.switch_outcomes(ui);
-
-        c.card().show(ui, |ui| {
+        if self.report == Report::Outcomes {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("切后收益").font(font(22.)));
+                small(ui, c, "最近 24 小时");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, c, "返回切换记录", false) {
+                        self.report = Report::Main;
+                    }
+                });
+            });
+            self.switch_outcomes(ui);
+            return;
+        }
+        Frame::new().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
+            let mut export = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("切换记录").font(font(22.)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    export = button(ui, c, "导出筛选结果", true);
+                    if button(ui, c, "切后收益", false) {
+                        self.report = Report::Outcomes;
+                    }
+                });
+            });
+            ui.add_space(14.);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 34.;
                 for (i, label) in ["全部切换", "自动", "手动", "异常", "所有事件"]
                     .iter()
                     .enumerate()
@@ -513,10 +836,14 @@ impl App {
                         self.period = 0;
                     }
                 }
+                ui.add_space(
+                    (ui.available_width() - if self.find.is_empty() { 302. } else { 358. }).max(0.),
+                );
                 if ui
                     .add(
                         TextEdit::singleline(&mut self.find)
-                            .desired_width(125.)
+                            .margin(Margin::symmetric(10, 9))
+                            .desired_width(270.)
                             .hint_text("搜索节点 / 原因"),
                     )
                     .changed()
@@ -531,25 +858,22 @@ impl App {
             let filter = self.find.trim().to_lowercase();
             let filtered: Vec<_> = rows
                 .iter()
-                .filter(|r| {
-                    matches_record(r, self.filter)
-                        && (filter.is_empty()
-                            || format!(
-                                "{} {} {} {} {}",
-                                r.current,
-                                r.before,
-                                r.reason,
-                                r.kind,
-                                dt(r.at, "%F %T")
-                            )
-                            .to_lowercase()
-                            .contains(&filter))
-                })
+                .filter(|r| matches_record(r, self.filter) && matches_query(r, &filter))
                 .collect();
             let end = filtered.len().saturating_sub(1) / 12;
             self.period = self.period.min(end);
-            rule(ui, c);
-            self.timeline(ui, false);
+            if export {
+                if filtered.is_empty() {
+                    self.notify("没有匹配的记录可导出", false);
+                } else {
+                    let list = filtered.iter().map(|r| (**r).clone()).collect::<Vec<_>>();
+                    match data::export(&self.home.data, &list) {
+                        Ok(p) => launch(p.parent().unwrap()),
+                        Err(e) => self.notify(e.to_string(), false),
+                    }
+                }
+            }
+            ui.add_space(10.);
             let auto = filtered.iter().filter(|r| r.kind == "自动切换").count();
             let hand = filtered.iter().filter(|r| r.kind == "手动切换").count();
             let pending = filtered.iter().filter(|r| r.kind == "切换未确认").count();
@@ -592,7 +916,7 @@ impl App {
             if let Some(r) = dashboard::event_list(ui, c, &page, false, &self.history) {
                 self.selected = Some(r);
             }
-            rule(ui, c);
+            ui.add_space((ui.ctx().screen_rect().height() - ui.cursor().top() - 88.).max(0.));
             if filtered.is_empty() {
                 ui.add_space(12.);
                 small(ui, c, "暂无匹配事件。可切换到「所有事件」或清除搜索。");
@@ -608,6 +932,7 @@ impl App {
                         end + 1
                     ),
                 );
+                ui.add_space((ui.available_width() - 166.).max(0.));
                 if ui
                     .add_enabled(self.period > 0, Button::new("上一页"))
                     .clicked()
@@ -620,119 +945,134 @@ impl App {
                 {
                     self.period += 1;
                 }
-                if ui
-                    .add_enabled(!filtered.is_empty(), Button::new("导出筛选结果"))
-                    .clicked()
-                {
-                    let list = filtered.iter().map(|r| (**r).clone()).collect::<Vec<_>>();
-                    match data::export(&self.home.data, &list) {
-                        Ok(p) => launch(p.parent().unwrap()),
-                        Err(e) => self.notify(e.to_string(), false),
-                    }
-                }
             });
         });
-
-        if let Some(r) = self.selected.clone() {
-            let modal = Modal::new(Id::new("event"))
-                .frame(c.card().inner_margin(20))
-                .show(ui.ctx(), |ui| {
-                    ui.set_width(490.);
-                    ui.spacing_mut().item_spacing.y = 8.;
-                    heading(
-                        ui,
-                        c,
-                        3,
-                        &format!("{}   ·   {}", r.kind, dt(r.at, "%Y-%m-%d %H:%M:%S")),
-                    );
-                    row_label(ui, c, "来源", format!("{}  ·  {}", r.source, r.policy));
-                    if !r.before.is_empty() {
-                        row_label(ui, c, "选路", format!("{}   →   {}", r.before, r.current));
-                    }
-                    if r.switched() {
-                        row_label(ui, c, "命令回读", "已确认");
-                    } else if r.kind == "切换未确认" {
-                        row_label(ui, c, "命令回读", "未确认，未计入已切换");
-                    }
-                    if let Some(g) = dashboard::delta(&r) {
-                        row_label(
-                            ui,
-                            c,
-                            "切换当轮",
-                            format!(
-                                "{}  →  {}    ·    {} {} ms",
-                                latency(&r, &r.before),
-                                latency(&r, &r.current),
-                                if g >= 0 { "降低" } else { "升高" },
-                                g.abs()
-                            ),
-                        );
-                    }
-                    guide(ui, c, &r.reason);
-                    if !r.check.is_empty() {
-                        small(ui, c, format!("本轮类型   {}", r.check));
-                    }
-                    if !r.trial_node.is_empty() {
-                        let action = if r.trial_to.is_empty() {
-                            "保持".into()
+    }
+    fn event_drawer(&mut self, ui: &mut Ui) {
+        let Some(r) = self.selected.clone() else {
+            return;
+        };
+        let c = self.c;
+        let route = if r.before.is_empty() || r.before == r.current {
+            r.current.clone()
+        } else {
+            format!("{}   →   {}", r.before, r.current)
+        };
+        ui.horizontal(|ui| {
+            detail_title(ui, c, if route.is_empty() { &r.kind } else { &route });
+            if r.switched() {
+                tag(ui, c, "回读已确认", c.ok);
+            } else if r.kind == "切换未确认" {
+                tag(ui, c, "未确认", c.bad);
+            }
+        });
+        small(
+            ui,
+            c,
+            format!(
+                "{}  /  {}  /  {}  /  {}",
+                dt(r.at, "%Y-%m-%d %T"),
+                r.kind,
+                r.policy,
+                r.reason
+            ),
+        );
+        if !r.source.is_empty() {
+            small(ui, c, format!("来源   {}", r.source));
+        }
+        if r.switched() || r.kind == "切换未确认" {
+            ui.add_space(12.);
+            let gain = dashboard::delta(&r);
+            ui.columns(3, |cols| {
+                for (col, (key, value, ink)) in cols.iter_mut().zip([
+                    ("原节点", latency(&r, &r.before), c.warn),
+                    ("目标节点", latency(&r, &r.current), c.ok),
+                    (
+                        if gain.is_some_and(|x| x < 0) {
+                            "当轮升高"
                         } else {
-                            format!("建议切至 {}", r.trial_to)
-                        };
-                        small(
-                            ui,
-                            c,
-                            format!("连接保护模拟   {}  ·  {action}", r.trial_node),
-                        );
-                    }
-                    if r.switched() {
-                        self.followup_rows(ui, &r);
-                    }
-                    if !r.values.is_empty() {
-                        ui.separator();
-                        ScrollArea::vertical()
-                            .max_height((ui.ctx().screen_rect().height() - 460.).clamp(96., 254.))
-                            .id_salt("event_samples")
-                            .show(ui, |ui| {
-                                for (n, v) in &r.values {
-                                    let ok = *v > 0 && *v <= r.limit;
-                                    ui.horizontal(|ui| {
-                                        dot(
-                                            ui,
-                                            if ok {
-                                                c.ok
-                                            } else if *v == 0 {
-                                                c.bad
-                                            } else {
-                                                c.warn
-                                            },
-                                        );
-                                        row_label(ui, c, n, latency(&r, n));
-                                        if n == &r.current && r.switched() {
-                                            ui.colored_label(c.blue, "已选中");
-                                        } else if *v > r.limit {
-                                            ui.colored_label(c.warn, "超出阈值");
-                                        }
-                                    });
+                            "当轮降低"
+                        },
+                        gain.map_or("—".into(), |v| format!("{} ms", v.abs())),
+                        c.accent,
+                    ),
+                ]) {
+                    small(col, c, key);
+                    col.add(
+                        Label::new(
+                            RichText::new(&value)
+                                .font(digits(
+                                    self.tray_options.digits,
+                                    if value.len() > 8 { 20. } else { 26. },
+                                ))
+                                .color(ink),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&value);
+                }
+            });
+        }
+        if !r.check.is_empty() {
+            small(ui, c, format!("本轮类型   {}", r.check));
+        }
+        if !r.trial_node.is_empty() {
+            let action = if r.trial_to.is_empty() {
+                "保持".into()
+            } else {
+                format!("建议切至 {}", r.trial_to)
+            };
+            small(
+                ui,
+                c,
+                format!("连接保护模拟   {}  ·  {action}", r.trial_node),
+            );
+        }
+        if r.switched() {
+            self.followup_rows(ui, &r);
+        }
+        row_label(
+            ui,
+            c,
+            "阈值 / 检测间隔",
+            format!("{} ms / {} 秒", r.limit, r.interval),
+        );
+        if !r.values.is_empty() {
+            ui.collapsing("查看当轮全部节点", |ui| {
+                ScrollArea::vertical()
+                    .max_height((ui.ctx().screen_rect().height() - 460.).clamp(96., 254.))
+                    .id_salt("event_samples")
+                    .show(ui, |ui| {
+                        for (n, v) in &r.values {
+                            let ok = *v > 0 && *v <= r.limit;
+                            ui.horizontal(|ui| {
+                                dot(
+                                    ui,
+                                    if ok {
+                                        c.ok
+                                    } else if *v == 0 {
+                                        c.bad
+                                    } else {
+                                        c.warn
+                                    },
+                                );
+                                row_label(ui, c, n, latency(&r, n));
+                                if n == &r.current && r.switched() {
+                                    ui.colored_label(c.blue, "已选中");
+                                } else if *v > r.limit {
+                                    ui.colored_label(c.warn, "超出阈值");
                                 }
                             });
-                        small(
-                            ui,
-                            c,
-                            format!("当时阈值 {} ms  ·  采样间隔 {} s", r.limit, r.interval),
-                        );
-                    }
-                    if button(ui, c, "关闭", true) {
-                        self.selected = None;
-                    }
-                });
-            if modal.should_close() {
+                        }
+                    });
+            });
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if button(ui, c, "关闭", true) {
                 self.selected = None;
             }
-        }
+        });
     }
-}
-
-impl App {
     pub fn run_simulation(&mut self) {
         let valid = toml::to_string(&self.draft)
             .map_err(anyhow::Error::from)
@@ -767,32 +1107,173 @@ impl App {
     }
     pub fn policy(&mut self, ui: &mut Ui) {
         let c = self.c;
-        let mut reveal = false;
-
-        c.card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui|{
-                heading(ui,c,4,"切换方式");
-                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                    if button(ui,c,"运行对照",true){self.run_simulation();reveal=self.sim.as_ref().is_some_and(|(_,_,d)|*d==self.draft);}
-                    small(ui,c,"使用近 24 小时采样模拟");
+        match self.report {
+            Report::Week => {
+                ui.horizontal(|ui| {
+                    page_title(ui, "七天对照");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, c, "返回策略", false) {
+                            self.report = Report::Main;
+                        }
+                    });
                 });
-            });
-            ui.horizontal_wrapped(|ui|{
-                small(ui,c,format!("{}  {}",if self.connected && self.cfg.monitor.enabled && !self.state.paused && !self.state.locked{"执行中"}else{"已保存"},self.cfg.strategy.mode.title()));
-                ui.separator();
-                small(ui,c,"编辑方案");
-                egui::ComboBox::from_id_salt("mode").height(300.).selected_text(self.draft.strategy.mode.title()).show_ui(ui,|ui|{
-                    for mode in [Mode::Stable,Mode::Fastest,Mode::Failover,Mode::Primary,Mode::Score,Mode::Guard]{
-                        if ui.selectable_label(self.draft.strategy.mode==mode,mode.title()).clicked() && self.draft.strategy.mode!=mode{
-                            if mode==Mode::Guard{self.draft=self.draft.protection();}
-                            else{ self.draft.strategy.mode=mode; }
+                self.guard_options(ui);
+                return;
+            }
+            Report::Advanced => {
+                self.advanced_policy(ui);
+                return;
+            }
+            Report::Simulation if self.sim.is_some() => {
+                self.simulation(ui);
+                return;
+            }
+            _ => {}
+        }
+        let side = (ui.available_width() * 0.245).clamp(185., 255.);
+        let gap = if ui.available_width() < 900. {
+            16.
+        } else {
+            24.
+        };
+        ui.spacing_mut().item_spacing.x = gap;
+        let w = ui.available_width() - side - ui.spacing().item_spacing.x * 2. - 1.;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(side, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(side);
+                ui.spacing_mut().item_spacing = vec2(
+                    7.,
+                    if ui.ctx().screen_rect().height() < 660. {
+                        6.
+                    } else {
+                        11.
+                    },
+                );
+                page_title(ui, "策略配置");
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    small(ui, c, "切换方式");
+                    let running = self.connected
+                        && self.cfg.monitor.enabled
+                        && !self.state.paused
+                        && !self.state.locked;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        tag(
+                            ui,
+                            c,
+                            &format!(
+                                "{}{}",
+                                self.cfg.strategy.mode.title(),
+                                if running { "执行中" } else { "已保存" }
+                            ),
+                            if running { c.ok } else { c.muted },
+                        );
+                    });
+                });
+                for mode in [
+                    Mode::Stable,
+                    Mode::Guard,
+                    Mode::Fastest,
+                    Mode::Failover,
+                    Mode::Primary,
+                    Mode::Score,
+                ] {
+                    let active = mode == self.draft.strategy.mode;
+                    let (r, res) = ui.allocate_exact_size(vec2(side, 39.), Sense::click());
+                    let amount = hover_amount(ui, &res);
+                    let p = ui.painter();
+                    p.rect_filled(
+                        r,
+                        9,
+                        if active {
+                            c.tint
+                        } else {
+                            c.bg.lerp_to_gamma(c.soft, amount)
+                        },
+                    );
+                    label_at(
+                        p,
+                        r.left_center() + vec2(14., 0.),
+                        Align2::LEFT_CENTER,
+                        mode.title(),
+                        15.,
+                        if active { c.accent } else { c.text },
+                    );
+                    if active {
+                        label_at(
+                            p,
+                            r.right_center() - vec2(18., 0.),
+                            Align2::RIGHT_CENTER,
+                            "›",
+                            18.,
+                            c.accent,
+                        );
+                    }
+                    if res.on_hover_cursor(CursorIcon::PointingHand).clicked() && !active {
+                        self.sim = None;
+                        if mode == Mode::Guard {
+                            self.draft = self.draft.protection();
+                        } else {
+                            self.draft.strategy.mode = mode;
                         }
                     }
-                });
-                if self.cfg.strategy.trial_until>now() && self.draft.guard(){ui.colored_label(c.warn,"保存后将结束对照并接管切换");}
+                }
+                rule(ui, c);
+                if ui
+                    .add_sized(
+                        [side, 36.],
+                        Button::new(RichText::new("七天对照").color(c.accent)).frame(false),
+                    )
+                    .clicked()
+                {
+                    self.report = Report::Week;
+                }
             });
-            guide(ui,c,match self.draft.strategy.mode {
+            let (r, _) = ui.allocate_exact_size(
+                vec2(1., (ui.ctx().screen_rect().height() - 160.).max(409.)),
+                Sense::hover(),
+            );
+            ui.painter().rect_filled(r, 0, c.border);
+            ui.allocate_ui_with_layout(vec2(w, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing.x = 10.;
+                self.policy_detail(ui);
+            });
+        });
+    }
+    fn reset_policy(&mut self) {
+        let d = config::defaults();
+        let retention = self.draft.strategy.retention;
+        let enabled = self.draft.monitor.enabled;
+        let trial = self.draft.strategy.trial_until;
+        self.draft.strategy = d.strategy;
+        self.draft.strategy.trial_until = trial;
+        self.draft.strategy.retention = retention;
+        self.draft.monitor = d.monitor;
+        self.draft.monitor.enabled = enabled;
+        self.sim = None;
+    }
+    fn policy_detail(&mut self, ui: &mut Ui) {
+        let c = self.c;
+        ui.horizontal(|ui| {
+            page_title(ui, self.draft.strategy.mode.title());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, c, "运行对照", true) {
+                    self.sim = None;
+                    self.run_simulation();
+                    if self.sim.is_some() {
+                        self.report = Report::Simulation;
+                    }
+                }
+                if button(ui, c, "高级参数", false) {
+                    self.report = Report::Advanced;
+                }
+            });
+        });
+        ui.add_space(9.);
+        let transition = style::reveal(ui.ctx(), "policy", self.draft.strategy.mode.title(), 0.27);
+        ui.multiply_opacity(0.4 + 0.6 * transition);
+        Frame::new().inner_margin(16).fill(c.soft).corner_radius(11).show(ui,|ui|{ui.set_width(ui.available_width());ui.label(match self.draft.strategy.mode {
                 Mode::Guard=>"优先组内按稳定评分选达标节点，再看备用组。健康时保持；连续失败可跳过冷却。10 分钟内换回或已切两次时，多观察一轮异常。",
                 Mode::Stable => {
                     "当前节点健康时保持。连续异常后，先选优先组内延迟最低的健康节点，再看备用组。"
@@ -805,49 +1286,94 @@ impl App {
                 Mode::Score => {
                     "跨组比较近 10 轮均值加抖动的一半，失败按超时值计。持续达到改善幅度后切换。"
                 }
-            });
+            });});
+
+        ui.add_space(14.);
+        title(ui, "探测与判定");
+        let guard = self.draft.guard();
+        ui.columns(2, |cols| {
+            let m = &mut self.draft.monitor;
+            let s = &mut self.draft.strategy;
+            number(
+                &mut cols[0],
+                c,
+                "检测间隔",
+                &mut m.interval,
+                10..=3600,
+                "秒",
+            );
+            number(
+                &mut cols[1],
+                c,
+                "延迟阈值",
+                &mut m.max_latency,
+                1..=30000,
+                "ms",
+            );
+            if guard {
+                number(
+                    &mut cols[0],
+                    c,
+                    "连续失败",
+                    &mut m.failure_threshold,
+                    2..=20,
+                    "轮",
+                );
+                s.slow_rounds = s.slow_rounds.max(m.failure_threshold);
+                number(
+                    &mut cols[1],
+                    c,
+                    "连续异常",
+                    &mut s.slow_rounds,
+                    m.failure_threshold..=20,
+                    "轮",
+                );
+                number(
+                    &mut cols[0],
+                    c,
+                    "失败后复核",
+                    &mut s.recheck_secs,
+                    5..=10,
+                    "秒",
+                );
+                number(
+                    &mut cols[1],
+                    c,
+                    "切换冷却",
+                    &mut s.cooldown,
+                    0..=86400,
+                    "秒",
+                );
+            } else {
+                number(
+                    &mut cols[0],
+                    c,
+                    "连续异常",
+                    &mut m.failure_threshold,
+                    1..=20,
+                    "轮",
+                );
+                number(
+                    &mut cols[1],
+                    c,
+                    "测速超时",
+                    &mut m.timeout,
+                    500..=30000,
+                    "ms",
+                );
+                number(
+                    &mut cols[0],
+                    c,
+                    "切换冷却",
+                    &mut s.cooldown,
+                    0..=86400,
+                    "秒",
+                );
+                switch_row(&mut cols[1], c, "自动监测", "", &mut m.enabled);
+            }
         });
-        ui.columns(2, |col| {
-            c.card().show(&mut col[0], |ui| {
-                ui.set_width(ui.available_width());
-                heading(ui, c, 6, "探测与判定");
-                let m = &mut self.draft.monitor;
-                number(ui, c, "检测间隔", &mut m.interval, 10..=3600, "秒");
-                number(ui, c, "延迟阈值", &mut m.max_latency, 1..=30000, "ms");
-                number(ui, c, "测速超时", &mut m.timeout, 500..=30000, "ms");
-                if self.draft.strategy.mode == Mode::Guard {
-                    number(ui, c, "连续失败", &mut m.failure_threshold, 2..=20, "轮");
-                    let slow = &mut self.draft.strategy.slow_rounds;
-                    *slow = (*slow).max(m.failure_threshold);
-                    number(ui, c, "连续异常", slow, m.failure_threshold..=20, "轮");
-                } else {
-                    number(ui, c, "连续异常", &mut m.failure_threshold, 1..=20, "轮");
-                }
-                small(ui, c, "超时低于检测间隔，延迟阈值不超过超时。");
-            });
-            c.card().show(&mut col[1], |ui| {
-                ui.set_width(ui.available_width());
-                heading(ui, c, 7, "防止频繁切换");
-                let s = &mut self.draft.strategy;
-                number(ui, c, "切换冷却", &mut s.cooldown, 0..=86400, "秒");
-                if s.mode == Mode::Guard {
-                    number(ui, c, "失败后复核", &mut s.recheck_secs, 5..=10, "秒");
-                    small(ui, c, "切换后 5 秒复核。短时复核不重复累计同一段高延迟。");
-                } else {
-                    ui.add_enabled_ui(matches!(s.mode, Mode::Fastest | Mode::Score), |ui| {
-                        number(ui, c, "最小改善", &mut s.margin, 0..=30000, "ms");
-                    });
-                    ui.add_enabled_ui(
-                        matches!(s.mode, Mode::Fastest | Mode::Score | Mode::Primary),
-                        |ui| {
-                            number(ui, c, "连续改善 / 恢复", &mut s.recovery, 1..=100, "轮");
-                        },
-                    );
-                }
-                ui.checkbox(&mut self.draft.monitor.enabled, "启用自动监测");
-                small(ui, c, "冷却仅限制高延迟或主动优化，故障时仍可切换。");
-            });
-        });
+        ui.add_space(10.);
+        rule(ui, c);
         let m = &self.draft.monitor;
         let rule_text = if !m.enabled {
             "保存后将停用自动监测".to_string()
@@ -872,92 +1398,443 @@ impl App {
                 self.draft.strategy.mode.title()
             )
         };
-        ui.horizontal_wrapped(|ui| {
-            tag(
-                ui,
-                c,
-                if self.cfg == self.draft {
-                    "当前策略"
-                } else {
-                    "草稿预览"
-                },
-                if self.cfg == self.draft { c.ok } else { c.blue },
-            );
-            ui.label(rule_text);
-        });
-        rule(ui, c);
-        self.guard_options(ui);
-        rule(ui, c);
-        let simulation=c.card().show(ui,|ui|{
-       ui.set_width(ui.available_width());
-       ui.horizontal_wrapped(|ui|{
-           heading(ui,c,2,"策略模拟");small(ui,c,"最近 24 小时  ·  仅使用名单齐全的常规采样");
-           if button(ui,c,"恢复默认策略",false){let d=config::defaults();let retention=self.draft.strategy.retention;let enabled=self.draft.monitor.enabled;self.draft.strategy=d.strategy;self.draft.strategy.retention=retention;self.draft.monitor=d.monitor;self.draft.monitor.enabled=enabled;}
-       });
-       if let Some((a,b,d))=&self.sim{
-          if *d!=self.draft{ui.colored_label(c.warn,"参数已变化，请重新模拟");}
-          if a.n==0||b.n==0{small(ui,c,"没有可以同时匹配两份名单的样本。");}
-          else{
-             ui.separator();
-             ui.columns(2,|cols|{
-                 for (i,(label,r)) in [("当前生效",a),("编辑方案",b)].into_iter().enumerate(){
-                   let ui=&mut cols[i];
-                   tag(ui,c,label,if i==0{c.ok}else{c.blue});
-                   row_label(ui,c,"模拟样本",format!("{} 轮",r.n));
-                   row_label(ui,c,"预计切换",format!("{} 次",r.changes));
-                   row_label(ui,c,"超时或失败",format!("{} 轮",r.failures));
-                   row_label(ui,c,&format!("{} ms 达标率",if i==0{self.cfg.monitor.max_latency}else{d.monitor.max_latency}),rate(r.n-r.bad,r.n));
-                   row_label(ui,c,"最长异常估算",format!("{} 秒",r.slowest));
-                   row_label(ui,c,"平均响应",if r.n==r.failures{"—".into()}else{format!("{} ms",r.good_ms/(r.n-r.failures) as u64)});
-                 }
-             });
-          }
-       }
-       small(ui,c,"回放按切换前的节点统计。只用已有采样，不补造复核或改写原检测间隔。仅供参考，不改变选路。");
-    });
-        if reveal {
-            simulation.response.scroll_to_me(Some(Align::Center));
+
+        title(
+            ui,
+            if self.cfg == self.draft {
+                "当前策略"
+            } else {
+                "草稿预览"
+            },
+        );
+        ui.label(rule_text);
+        small(
+            ui,
+            c,
+            format!(
+                "优先  {}    备用  {}",
+                self.draft.nodes.primary.join("、"),
+                self.draft.nodes.backup.join("、")
+            ),
+        );
+        if self.cfg.strategy.trial_until > now() && guard {
+            ui.colored_label(c.warn, "应用后将结束对照，由连接保护接管切换。");
         }
-        c.card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            heading(ui, c, 1, "探测地址");
-            for (label, url) in [
-                ("主测速地址", &mut self.draft.probe.url),
-                ("备用复核地址", &mut self.draft.probe.fallback_url),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.add_sized([118., 30.], Label::new(label).halign(Align::Min));
-                    ui.add(TextEdit::singleline(url).desired_width(ui.available_width() - 8.));
-                });
+        ui.add_space(12.);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if button(ui, c, "恢复默认策略", false) {
+                self.reset_policy();
             }
-            small(
-                ui,
-                c,
-                "使用返回 HTTP 204 的 HTTPS 地址。全部失败时才用备用地址复核。",
-            );
         });
     }
-    pub fn settings(&mut self, ui: &mut Ui) {
+    fn advanced_policy(&mut self, ui: &mut Ui) {
         let c = self.c;
-        c.card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            heading(ui, c, 1, "启动与后台");
-            row_label(
-                ui,
-                c,
-                "后台状态",
-                if self.preview {
-                    "离线预览"
-                } else if !self.connected {
-                    "未连接"
-                } else if self.state.paused {
-                    "已暂停"
-                } else if !self.cfg.monitor.enabled {
-                    "已停用"
+        ui.horizontal(|ui| {
+            page_title(ui, "探测与判定");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, c, "返回策略", false) {
+                    self.report = Report::Main;
+                }
+                if button(ui, c, "恢复默认策略", false) {
+                    self.reset_policy();
+                }
+            });
+        });
+        ui.add_space(20.);
+        ui.columns(2, |col| {
+            Frame::new().show(&mut col[0], |ui| {
+                ui.set_width(ui.available_width());
+                title(ui, "检测规则");
+                let m = &mut self.draft.monitor;
+                number(ui, c, "检测间隔", &mut m.interval, 10..=3600, "秒");
+                number(ui, c, "延迟阈值", &mut m.max_latency, 1..=30000, "ms");
+                number(ui, c, "测速超时", &mut m.timeout, 500..=30000, "ms");
+                if self.draft.strategy.mode == Mode::Guard {
+                    number(ui, c, "连续失败", &mut m.failure_threshold, 2..=20, "轮");
+                    let slow = &mut self.draft.strategy.slow_rounds;
+                    *slow = (*slow).max(m.failure_threshold);
+                    number(ui, c, "连续异常", slow, m.failure_threshold..=20, "轮");
                 } else {
-                    "已连接"
-                },
-            );
+                    number(ui, c, "连续异常", &mut m.failure_threshold, 1..=20, "轮");
+                }
+                small(ui, c, "超时低于检测间隔，延迟阈值不超过超时。");
+            });
+            Frame::new().show(&mut col[1], |ui| {
+                ui.set_width(ui.available_width());
+                title(ui, "防止频繁切换");
+                let s = &mut self.draft.strategy;
+                number(ui, c, "切换冷却", &mut s.cooldown, 0..=86400, "秒");
+                if s.mode == Mode::Guard {
+                    number(ui, c, "失败后复核", &mut s.recheck_secs, 5..=10, "秒");
+                    small(ui, c, "切换后 5 秒复核。短时复核不重复累计同一段高延迟。");
+                } else {
+                    ui.add_enabled_ui(matches!(s.mode, Mode::Fastest | Mode::Score), |ui| {
+                        number(ui, c, "最小改善", &mut s.margin, 0..=30000, "ms");
+                    });
+                    ui.add_enabled_ui(
+                        matches!(s.mode, Mode::Fastest | Mode::Score | Mode::Primary),
+                        |ui| {
+                            number(ui, c, "连续改善 / 恢复", &mut s.recovery, 1..=100, "轮");
+                        },
+                    );
+                }
+                switch_row(ui, c, "启用自动监测", "", &mut self.draft.monitor.enabled);
+                small(ui, c, "冷却仅限制高延迟或主动优化，故障时仍可切换。");
+            });
+        });
+
+        ui.add_space(14.);
+        rule(ui, c);
+        ui.columns(2, |cols| {
+            for (col, (label, url, note)) in cols.iter_mut().zip([
+                (
+                    "主测速地址",
+                    &mut self.draft.probe.url,
+                    "使用返回 HTTP 204 的 HTTPS 地址。",
+                ),
+                (
+                    "备用复核地址",
+                    &mut self.draft.probe.fallback_url,
+                    "所有节点失败时才使用，仅用于诊断。",
+                ),
+            ]) {
+                title(col, label);
+                col.add(
+                    TextEdit::singleline(url)
+                        .desired_width(col.available_width() - 18.)
+                        .margin(Margin::same(9)),
+                );
+                small(col, c, note);
+            }
+        });
+    }
+    fn simulation(&mut self, ui: &mut Ui) {
+        let c = self.c;
+        ui.horizontal(|ui| {
+            page_title(ui, "策略模拟");
+            tag(ui, c, "离线回放", c.accent);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, c, "重新模拟", true) {
+                    self.run_simulation();
+                }
+                if button(ui, c, "返回编辑", false) {
+                    self.report = Report::Main;
+                }
+            });
+        });
+        small(
+            ui,
+            c,
+            "最近 24 小时，仅回放两份名单都有数据的常规采样。模拟结果不会改变实际选路。",
+        );
+        ui.add_space(16.);
+        let Some((a, b, d)) = &self.sim else {
+            return;
+        };
+        if *d != self.draft {
+            ui.colored_label(c.warn, "参数已变化，请重新模拟");
+        }
+        if a.n == 0 || b.n == 0 {
+            ui.label("没有可以同时匹配两份名单的样本。");
+            return;
+        }
+        let avg = |s: &data::ResultSet| s.good_ms.checked_div((s.n - s.failures) as u64);
+        let latency = |s: &data::ResultSet| avg(s).map_or("—".to_string(), |v| format!("{v} ms"));
+        let gain = avg(a)
+            .zip(avg(b))
+            .map_or("—".into(), |(x, y)| format!("{} ms", x as i64 - y as i64));
+        let difference = 100. * (a.bad as f64 / a.n as f64 - b.bad as f64 / b.n as f64);
+        Frame::new()
+            .fill(c.soft)
+            .inner_margin(18)
+            .corner_radius(12)
+            .show(ui, |ui| {
+                ui.columns(4, |cols| {
+                    for (col, (name, val, ink)) in cols.iter_mut().zip([
+                        ("共同采样轮次", a.n.min(b.n).to_string(), c.text),
+                        ("预计切换", b.changes.to_string(), c.accent),
+                        (
+                            "达标率提升（百分点）",
+                            format!("{difference:+.1}"),
+                            if difference >= 0. { c.ok } else { c.warn },
+                        ),
+                        ("平均响应降低", gain, c.text),
+                    ]) {
+                        small(col, c, name);
+                        col.label(
+                            RichText::new(val)
+                                .font(digits(self.tray_options.digits, 29.))
+                                .color(ink),
+                        );
+                    }
+                });
+            });
+        ui.add_space(15.);
+        report_row(
+            ui,
+            c,
+            &[
+                "指标",
+                &format!("当前生效 / {}", self.cfg.strategy.mode.title()),
+                &format!("编辑方案 / {}", d.strategy.mode.title()),
+            ],
+            true,
+        );
+        for (label, real, draft) in [
+            (
+                "预计切换",
+                format!("{} 次", a.changes),
+                format!("{} 次", b.changes),
+            ),
+            (
+                "超时或失败",
+                format!("{} 轮", a.failures),
+                format!("{} 轮", b.failures),
+            ),
+            (
+                "达标率",
+                format!(
+                    "{}  /  {} ms",
+                    rate(a.n - a.bad, a.n),
+                    self.cfg.monitor.max_latency
+                ),
+                format!(
+                    "{}  /  {} ms",
+                    rate(b.n - b.bad, b.n),
+                    d.monitor.max_latency
+                ),
+            ),
+            (
+                "最长异常估算",
+                format!("{} 秒", a.slowest),
+                format!("{} 秒", b.slowest),
+            ),
+            ("平均响应", latency(a), latency(b)),
+        ] {
+            report_row(ui, c, &[label, &real, &draft], false);
+        }
+        small(
+            ui,
+            c,
+            "按切换前节点统计。只使用已有采样，不补造复核或改写原检测间隔。",
+        );
+    }
+    fn appearance(&mut self, ui: &mut Ui) {
+        let c = self.c;
+        let choice = if self.follow_system { 4 } else { self.theme_id };
+        let mut system = self.follow_system;
+        if switch_row(ui, c, "跟随系统", "", &mut system) {
+            self.tray_options.desktop = if system { 4 } else { self.theme_id };
+        }
+        let w = (ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.;
+        ui.horizontal(|ui| {
+            for (id, label) in [(1, "雾蓝"), (2, "暗夜"), (3, "暖白")] {
+                let tone = Colors::get(id);
+                let (r, res) = ui.allocate_exact_size(vec2(w, 138.), Sense::click());
+                let over = hover_amount(ui, &res);
+                let p = ui.painter();
+                let on = choice == id;
+                p.rect_filled(
+                    r,
+                    12,
+                    c.surface
+                        .lerp_to_gamma(c.tint, if on { 0.32 } else { 0.14 * over }),
+                );
+                p.rect_stroke(
+                    r,
+                    12,
+                    (
+                        if on { 2. } else { 1. },
+                        if on || res.has_focus() {
+                            c.accent
+                        } else {
+                            c.border
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                let r2 = Rect::from_center_size(
+                    r.center() - vec2(0., 15. + over * 2.),
+                    vec2((w - 28.).min(186.), 90.),
+                );
+                p.rect_filled(r2, 7, tone.bg);
+                p.rect_stroke(r2, 7, (1., tone.border), StrokeKind::Inside);
+                let x = r2.left();
+                let y = r2.top();
+                let k = r2.width() / 180.;
+                let at = |a: f32, b: f32| pos2(x + a * k, y + b);
+                p.rect_filled(Rect::from_min_max(at(1., 1.), at(16., 89.)), 6, tone.nav);
+                for row in 0..4 {
+                    let v = row as f32 * 18. + 17.;
+                    p.circle_filled(
+                        at(8., v),
+                        2.4,
+                        if row == 0 { tone.accent } else { tone.muted },
+                    );
+                    if row == 1 {
+                        p.rect_filled(
+                            Rect::from_min_max(at(20., v - 7.), at(73., v + 8.)),
+                            3,
+                            tone.tint,
+                        );
+                    }
+                    p.line_segment([at(25., v), at(56., v)], (2., tone.muted));
+                    p.circle_filled(at(65., v), 2., tone.ok);
+                }
+                p.vline(at(77., 0.).x, y + 5.0..=y + 85., (1., tone.border));
+                p.text(
+                    at(86., 24.),
+                    Align2::LEFT_CENTER,
+                    "186",
+                    digits(self.tray_options.digits, 23.),
+                    tone.accent,
+                );
+                p.rect_filled(
+                    Rect::from_min_max(at(142., 16.), at(172., 27.)),
+                    4,
+                    tone.accent,
+                );
+                let pts = [0., 6., 3., 11., 4., 8., 1., 23., 3., 7., 4., 13., 6., 9.]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| at(86. + i as f32 * 6.35, 74. - v))
+                    .collect();
+                p.add(Shape::line(pts, Stroke::new(1.5_f32, tone.accent)));
+                let y = r.bottom() - 17.;
+                p.circle_filled(pos2(r.left() + 18., y), 5., tone.accent);
+                label_at(
+                    p,
+                    pos2(r.left() + 32., y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    14.,
+                    c.text,
+                );
+                if on {
+                    p.circle_filled(pos2(r.right() - 21., y), 8., c.accent);
+                    p.circle_filled(pos2(r.right() - 21., y), 3., c.on_accent);
+                }
+                if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.tray_options.desktop = id;
+                }
+            }
+        });
+        let p = &mut self.tray_options;
+        for (name, note, sel, items) in [
+            (
+                "总览布局",
+                "左侧节点，右侧趋势",
+                &mut p.layout,
+                &["双栏", "经典卡片", "仪表盘"][..],
+            ),
+            (
+                "数字字体",
+                "主窗口与 Mini 的读数",
+                &mut p.digits,
+                &["经典衬线", "现代无衬线", "等宽数字"][..],
+            ),
+            (
+                "Mini 主题",
+                "可单独为小窗配色",
+                &mut p.theme,
+                &["跟随主窗口", "雾蓝", "暗夜", "暖白"][..],
+            ),
+            (
+                "动效强度",
+                "遵循 Windows 动画设置",
+                &mut p.motion,
+                &["关闭", "轻柔", "丰富"][..],
+            ),
+        ] {
+            rule(ui, c);
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(163.);
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    title(ui, name);
+                    small(ui, c, note);
+                });
+                Frame::new()
+                    .fill(c.soft)
+                    .corner_radius(8)
+                    .inner_margin(3)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.;
+                            let w = (ui.available_width() - 2. * (items.len() - 1) as f32)
+                                / items.len() as f32;
+                            for (i, n) in items.iter().enumerate() {
+                                let selected = *sel == i as u8;
+                                let b =
+                                    Button::new(RichText::new(*n).size(13.).color(if selected {
+                                        c.accent
+                                    } else {
+                                        c.muted
+                                    }))
+                                    .stroke(Stroke::NONE)
+                                    .fill(if selected {
+                                        c.surface
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .corner_radius(6);
+                                if ui
+                                    .add_sized([w, 30.], b)
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    *sel = i as u8;
+                                }
+                            }
+                        });
+                    });
+            });
+        }
+    }
+    fn general_settings(&mut self, ui: &mut Ui) {
+        let c = self.c;
+        ui.scope(|ui| {
+            ui.set_width(ui.available_width());
+            let status = if self.preview {
+                "离线预览"
+            } else if !self.connected {
+                "未连接"
+            } else if self.state.paused {
+                "已暂停"
+            } else if !self.cfg.monitor.enabled {
+                "已停用"
+            } else {
+                "已连接"
+            };
+            let col = if self.preview || !self.connected {
+                c.muted
+            } else if self.state.paused || !self.cfg.monitor.enabled {
+                c.warn
+            } else {
+                c.ok
+            };
+            Frame::new()
+                .fill(col.gamma_multiply(0.1))
+                .corner_radius(10)
+                .inner_margin(18)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        dot(ui, col);
+                        ui.colored_label(col, format!("后台{status}"));
+                        if self.connected || self.preview {
+                            small(
+                                ui,
+                                c,
+                                format!(
+                                    "{}   /   每 {} 秒检测",
+                                    self.state.current, self.cfg.monitor.interval
+                                ),
+                            );
+                        }
+                    });
+                });
+            ui.add_space(10.);
             if self.state.follows_group == Some(true) {
                 small(ui, c, "OpenAI 当前跟随节点选择，切换会影响新连接。");
             }
@@ -967,15 +1844,20 @@ impl App {
             } else {
                 startup::state(&self.home)
             };
-            ui.horizontal_wrapped(|ui| match startup_state {
+            ui.scope(|ui| match startup_state {
                 Ok(state @ (Boot::On | Boot::Off)) => {
                     let mut on = state == Boot::On;
                     if ui
-                        .add_enabled(
-                            !self.preview && !self.capture,
-                            egui::Checkbox::new(&mut on, "登录 Windows 时启动后台"),
-                        )
-                        .changed()
+                        .add_enabled_ui(!self.preview && !self.capture, |ui| {
+                            switch_row(
+                                ui,
+                                c,
+                                "登录 Windows 时启动后台",
+                                "仅启动托盘，不打开管理窗口。",
+                                &mut on,
+                            )
+                        })
+                        .inner
                     {
                         match startup::change(&self.home, on) {
                             Ok(()) => self.notify(
@@ -989,7 +1871,6 @@ impl App {
                             Err(e) => self.notify(e.to_string(), false),
                         }
                     }
-                    small(ui, c, "仅启动托盘，不打开管理窗口。");
                 }
                 Ok(Boot::Legacy) => small(
                     ui,
@@ -1005,160 +1886,375 @@ impl App {
             });
         });
         rule(ui, c);
-        c.card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                heading(ui, c, 5, "外观");
-                for (i, label) in ["跟随系统", "浅色主题", "深色主题"].into_iter().enumerate()
-                {
-                    if segment(
-                        ui,
-                        c,
-                        label,
-                        if i == 0 {
-                            self.follow_system
-                        } else {
-                            !self.follow_system && self.dark == (i == 2)
-                        },
-                    ) {
-                        self.follow_system = i == 0;
-                        self.set_option("system.theme", self.follow_system.then_some("system"));
-                        if i != 0 {
-                            self.change_theme(ui.ctx(), i == 2);
-                        }
-                    }
+        if switch_row(
+            ui,
+            c,
+            "紧凑布局",
+            "减小内容间距，在同一窗口显示更多信息。",
+            &mut self.dense,
+        ) {
+            self.set_option("compact.ui", self.dense.then_some("compact"));
+        }
+        rule(ui, c);
+        ui.horizontal_wrapped(|ui| {
+            title(ui, "界面缩放");
+            for pct in [90, 100, 110] {
+                if segment(ui, c, &format!("{pct}%"), self.scale_percent == pct) {
+                    self.scale_percent = pct;
+                    self.set_option("scale.ui", Some(&pct.to_string()));
                 }
-                if ui.checkbox(&mut self.dense, "紧凑布局").changed() {
-                    self.set_option("compact.ui", self.dense.then_some("compact"));
-                }
-                ui.separator();
-                small(ui, c, "界面缩放");
-                for pct in [90, 100, 110] {
-                    if segment(ui, c, &format!("{pct}%"), self.scale_percent == pct) {
-                        self.scale_percent = pct;
-                        self.set_option("scale.ui", Some(&pct.to_string()));
-                    }
-                }
-                if (ui.ctx().zoom_factor() * 100. - self.scale_percent as f32).abs() > 1. {
-                    small(ui, c, "已按窗口大小适配");
-                }
-            });
+            }
+            if (ui.ctx().zoom_factor() * 100. - self.scale_percent as f32).abs() > 1. {
+                small(ui, c, "已按窗口大小适配");
+            }
         });
-        let previous = self.tray_options.clone();
-        c.card().show(ui, |ui| {
+        ui.add_space(20.);
+        small(
+            ui,
+            c,
+            "关闭管理窗口后，后台仍继续工作。可从托盘 Mini 重新打开。",
+        );
+    }
+    fn mini_settings(&mut self, ui: &mut Ui) {
+        let c = self.c;
+        ui.scope(|ui| {
             ui.set_width(ui.available_width());
             let p = &mut self.tray_options;
-            ui.horizontal_wrapped(|ui| {
-                let (mark, _) = ui.allocate_exact_size(Vec2::splat(22.), Sense::hover());
-                ui.painter().image(
-                    self.logo.id(),
-                    mark,
-                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                    Color32::WHITE,
-                );
-                title(ui, "托盘与 Mini 窗口");
-                small(ui, c, "左键开关 Mini，右键打开菜单。可拖动顶栏或固定窗口。");
-            });
+            for (name, note, flag) in [
+                (
+                    "图标跟随状态",
+                    "猫脸随监测状态和任务栏深浅变化，关闭后固定为紫色。",
+                    &mut p.dynamic,
+                ),
+                (
+                    "节点趋势图",
+                    "在每个节点旁显示最近的延迟变化。",
+                    &mut p.trends,
+                ),
+                (
+                    "检测倒计时",
+                    "显示距离下一次检测的剩余时间。",
+                    &mut p.countdown,
+                ),
+                (
+                    "中键立即测速",
+                    "在托盘图标上单击中键，额外测速一次。",
+                    &mut p.middle,
+                ),
+            ] {
+                switch_row(ui, c, name, note, flag);
+                rule(ui, c);
+            }
             ui.horizontal_wrapped(|ui| {
                 small(ui, c, "Mini 主题");
-                for (i, name) in ["跟随管理端", "浅色", "深色"].into_iter().enumerate() {
+                for (i, name) in ["跟随主窗口", "雾蓝", "暗夜", "暖白"]
+                    .into_iter()
+                    .enumerate()
+                {
                     if segment(ui, c, name, p.theme == i as u8) {
                         p.theme = i as u8;
                     }
                 }
-                ui.separator();
-                ui.checkbox(&mut p.dynamic, "图标跟随状态").on_hover_text(
-                    "开启时，猫脸随监测状态和任务栏深浅变化。关闭后固定显示紫色侧耳猫。",
-                );
             });
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut p.trends, "节点趋势图");
-                ui.checkbox(&mut p.countdown, "检测倒计时");
-                ui.checkbox(&mut p.middle, "中键立即测速");
-            });
-            rule(ui, c);
-            ui.horizontal_wrapped(|ui| {
-                small(ui, c, "Windows 通知");
-                ui.checkbox(&mut p.switches, "自动切换");
-                ui.checkbox(&mut p.errors, "故障异常");
-                ui.checkbox(&mut p.recovered, "恢复正常");
-                ui.checkbox(&mut p.sound, "提示声音");
-            });
-        });
-        if self.tray_options != previous
-            && !self.capture
-            && !self.preview
-            && let Err(e) = self.tray_options.save(&self.home.data)
-        {
-            self.tray_options = previous;
-            self.notify(format!("无法保存托盘设置 · {e}"), false);
-        }
-        rule(ui, c);
-        self.updater
-            .show(ui, c, &self.home, !self.busy && self.cfg == self.draft);
-        rule(ui, c);
-        CollapsingHeader::new("使用帮助与 OpenAI 选择关系")
-            .default_open(self.capture && self.shot == 16)
-            .id_salt(("guide", self.capture && self.shot == 16))
-            .show(ui, |ui| self.native_help(ui));
-        c.card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            heading(ui, c, 1, "本地文件");
-            row_label(
-                ui,
-                c,
-                "数据目录",
-                if self.capture {
-                    r"%LOCALAPPDATA%\NekoWatch\data".to_owned()
-                } else {
-                    self.home.data.display().to_string()
-                },
-            );
-            ui.horizontal_wrapped(|ui| {
-                if button(ui, c, "打开数据目录", false) {
-                    launch(&self.home.data);
-                }
-                if button(ui, c, "查看运行日志", false) {
-                    launch(&self.home.logs.join("monitor.log"));
-                }
-                if button(ui, c, "打开配置文件", false) {
-                    launch(&self.home.data.join("config.toml"));
-                }
-                if button(ui, c, "打开启动文件夹", false)
-                    && let Some(a) = std::env::var_os("APPDATA")
-                {
-                    launch(
-                        &PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs\Startup"),
+                small(ui, c, "左键开关 Mini，右键打开菜单。拖动顶栏可移动窗口。");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let theme = Colors::get(p.mini_choice(self.theme_id));
+                    let (r, _) = ui.allocate_exact_size(vec2(148., 34.), Sense::hover());
+                    let painter = ui.painter();
+                    let show = reveal(
+                        ui.ctx(),
+                        "mini-preview",
+                        (p.mini_choice(self.theme_id), p.trends, p.countdown),
+                        0.28,
                     );
+                    painter.rect_filled(r, 8, theme.surface);
+                    painter.rect_stroke(r, 8, (1., theme.border), StrokeKind::Inside);
+                    label_at(
+                        painter,
+                        r.left_center() + vec2(10., 0.),
+                        Align2::LEFT_CENTER,
+                        "Mini",
+                        13.,
+                        theme.text,
+                    );
+                    if p.trends {
+                        let area =
+                            Rect::from_center_size(r.center() + vec2(19., 0.), vec2(76., 19.));
+                        let rows =
+                            &self.history[self.history.partition_point(|r| r.at < now() - 900)..];
+                        dashboard::spark(painter, area, rows, &self.state.current, theme.blue);
+                    }
+                    if p.countdown {
+                        painter.rect_filled(
+                            Rect::from_min_size(
+                                r.left_bottom() + vec2(9., -4.),
+                                vec2(100. * show, 2.),
+                            ),
+                            1,
+                            theme.accent,
+                        );
+                    }
+                });
+            });
+        });
+    }
+    fn notification_settings(&mut self, ui: &mut Ui) {
+        let c = self.c;
+
+        let p = &mut self.tray_options;
+        for (flag, name, note) in [
+            (
+                &mut p.switches,
+                "自动切换",
+                "回读确认后显示原节点与新节点。",
+            ),
+            (&mut p.errors, "故障异常", "同一持续故障只提醒一次。"),
+            (&mut p.recovered, "恢复正常", "当前线路恢复后发送通知。"),
+            (&mut p.sound, "提示声音", "同时遵循 Windows 的勿扰设置。"),
+        ] {
+            switch_row(ui, c, name, note, flag);
+            rule(ui, c);
+        }
+        ui.add_space(14.);
+        Frame::new()
+            .fill(c.soft)
+            .corner_radius(10)
+            .inner_margin(16)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.image((self.logo.id(), Vec2::splat(40.)));
+                    ui.vertical(|ui| {
+                        title(ui, "NekoWatch");
+                        ui.label(format!(
+                            "已切换至 {}",
+                            if self.state.current.is_empty() {
+                                "目标节点"
+                            } else {
+                                &self.state.current
+                            }
+                        ));
+                        small(ui, c, "通知预览   ·   自动切换确认后显示");
+                    });
+                });
+            });
+    }
+    fn storage_settings(&mut self, ui: &mut Ui) {
+        let c = self.c;
+
+        ui.set_width(ui.available_width());
+        title(ui, "本机存储");
+        number(
+            ui,
+            c,
+            "原始采样保留",
+            &mut self.draft.strategy.retention,
+            1..=365,
+            "天",
+        );
+        number(
+            ui,
+            c,
+            "日志单文件上限",
+            &mut self.draft.log.max_size_mb,
+            1..=50,
+            "MiB",
+        );
+        if self.draft.strategy.retention < self.cfg.strategy.retention {
+            ui.colored_label(c.warn, "保存后，超过新保留期的原始数据会在下次清理时删除。");
+        }
+        let bytes = ["watch.db", "watch.db-wal", "watch.db-shm"]
+            .iter()
+            .filter_map(|f| fs::metadata(self.home.data.join(f)).ok())
+            .map(|m| m.len())
+            .sum::<u64>();
+        let size = match bytes {
+            0 => "未连接".to_owned(),
+            1..1048576 => format!("{:.1} KiB", bytes as f64 / 1024.),
+            _ => format!("{:.2} MiB", bytes as f64 / 1048576.),
+        };
+        row_label(
+            ui,
+            c,
+            "数据库占用",
+            format!("{size}   ·   watch.db 及临时文件"),
+        );
+        small(
+            ui,
+            c,
+            "小时统计保留 365 天。已确认的切换记录长期保留，CSV 导出在数据目录的 exports 文件夹。",
+        );
+        rule(ui, c);
+        ui.set_width(ui.available_width());
+        title(ui, "本地文件");
+        row_label(
+            ui,
+            c,
+            "数据目录",
+            if self.capture {
+                r"%LOCALAPPDATA%\NekoWatch\data".to_owned()
+            } else {
+                self.home.data.display().to_string()
+            },
+        );
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, c, "打开数据目录", false) {
+                launch(&self.home.data);
+            }
+            if button(ui, c, "查看运行日志", false) {
+                launch(&self.home.logs.join("monitor.log"));
+            }
+            if button(ui, c, "打开配置文件", false) {
+                launch(&self.home.data.join("config.toml"));
+            }
+            if button(ui, c, "打开启动文件夹", false)
+                && let Some(a) = std::env::var_os("APPDATA")
+            {
+                launch(&PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs\Startup"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, c, "导出最近 24 小时", true) {
+                let start = now() - 86400;
+                let rows = &self.history[self.history.partition_point(|r| r.at < start)..];
+                match data::export(&self.home.data, rows) {
+                    Ok(path) => launch(path.parent().unwrap()),
+                    Err(e) => self.notify(e.to_string(), false),
+                }
+            }
+            if button(ui, c, "刷新数据", false) {
+                let _ = self.tx.send(Cmd::Refresh);
+            }
+        });
+    }
+    pub fn settings(&mut self, ui: &mut Ui) {
+        let c = self.c;
+        let previous = self.tray_options.clone();
+        let cats = [
+            "常规",
+            "外观",
+            "托盘与 Mini",
+            "通知",
+            "文件与存储",
+            "使用帮助",
+            "关于与更新",
+        ];
+        let side = if ui.available_width() < 910. {
+            142.
+        } else {
+            179.
+        };
+        let gap = if ui.available_width() < 900. {
+            16.
+        } else {
+            28.
+        };
+        ui.spacing_mut().item_spacing.x = gap;
+        let content = ui.available_width() - side - 2. * gap - 1.;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(side, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(side);
+                page_title(ui, "设置");
+                ui.add_space(10.);
+                for (i, n) in cats.iter().enumerate() {
+                    let active = self.settings_page == i;
+                    let (r, res) = ui.allocate_exact_size(vec2(side, 42.), Sense::click());
+                    let hover = hover_amount(ui, &res);
+                    let p = ui.painter();
+                    p.rect_filled(
+                        r,
+                        10,
+                        if active {
+                            c.tint
+                        } else {
+                            c.bg.lerp_to_gamma(c.soft, hover)
+                        },
+                    );
+                    label_at(
+                        p,
+                        r.left_center() + vec2(14., 0.),
+                        Align2::LEFT_CENTER,
+                        n,
+                        14.,
+                        if active { c.accent } else { c.text },
+                    );
+                    if active {
+                        label_at(
+                            p,
+                            r.right_center() - vec2(13., 0.),
+                            Align2::RIGHT_CENTER,
+                            "›",
+                            19.,
+                            c.accent,
+                        );
+                    }
+                    if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        self.settings_page = i;
+                    }
                 }
             });
-            small(
-                ui,
-                c,
-                "关闭本窗口后后台仍继续工作。在托盘 Mini 窗口点击「打开管理界面」即可返回。",
+            let (sep, _) = ui.allocate_exact_size(
+                vec2(1., (ui.ctx().screen_rect().height() - 120.).max(390.)),
+                Sense::hover(),
             );
+            ui.painter().rect_filled(sep, 0, c.border);
+            ui.allocate_ui_with_layout(vec2(content, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(content);
+                ui.spacing_mut().item_spacing.x = 8.;
+                ui.horizontal(|ui| {
+                    page_title(ui, cats[self.settings_page]);
+                    if self.settings_page == 1 {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            small(ui, c, "更改自动保存");
+                        });
+                    }
+                });
+                ui.add_space(10.);
+                ui.push_id(self.settings_page, |ui| match self.settings_page {
+                    0 => self.general_settings(ui),
+                    1 => self.appearance(ui),
+                    2 => self.mini_settings(ui),
+                    3 => self.notification_settings(ui),
+                    4 => self.storage_settings(ui),
+                    5 => self.native_help(ui),
+                    _ => {
+                        self.updater.show(
+                            ui,
+                            c,
+                            &self.home,
+                            !self.busy && self.cfg == self.draft,
+                            self.logo.id(),
+                        );
+                    }
+                });
+            });
         });
-        c.card().show(ui,|ui|{
-        ui.set_width(ui.available_width());heading(ui,c,5,"本机存储");
-        number(ui,c,"原始采样保留",&mut self.draft.strategy.retention,1..=365,"天");
-        number(ui,c,"日志单文件上限",&mut self.draft.log.max_size_mb,1..=50,"MiB");
-        if self.draft.strategy.retention<self.cfg.strategy.retention{ui.colored_label(c.warn,"保存后，超过新保留期的原始数据会在下次清理时删除。");}
-        let bytes=["watch.db","watch.db-wal","watch.db-shm"].iter().filter_map(|f|fs::metadata(self.home.data.join(f)).ok()).map(|m|m.len()).sum::<u64>();
-        let size=match bytes{
-            0=>"未连接".to_owned(),
-            1..1048576=>format!("{:.1} KiB",bytes as f64/1024.),
-            _=>format!("{:.2} MiB",bytes as f64/1048576.)
-        };
-        row_label(ui,c,"数据库占用",format!("{size}   ·   watch.db 及临时文件"));
-        small(ui,c,"小时统计保留 365 天。已确认的切换记录长期保留，CSV 导出在数据目录的 exports 文件夹。");
-        ui.horizontal_wrapped(|ui|{
-            if button(ui,c,"导出最近 24 小时",false){
-               let start=now()-86400;
-               let rows=&self.history[self.history.partition_point(|r|r.at<start)..];
-               match data::export(&self.home.data,rows){Ok(path)=>launch(path.parent().unwrap()),Err(e)=>self.notify(e.to_string(),false)}
+        if self.tray_options != previous {
+            if !self.preview && !self.capture && self.tray_options.theme == previous.theme {
+                self.tray_options.theme =
+                    clash_node_watch::display::Preferences::load(&self.home.data).theme;
             }
-            if button(ui,c,"刷新数据",false){let _=self.tx.send(Cmd::Refresh);}
-        });
-    });
+            if !self.capture
+                && !self.preview
+                && let Err(e) = self.tray_options.save(&self.home.data)
+            {
+                self.tray_options = previous;
+                self.notify(format!("无法保存外观设置 · {e}"), false);
+            } else if self.tray_options.desktop != previous.desktop {
+                let id = self.tray_options.desktop;
+                self.follow_system = id == 4;
+                let resolved = if id == 4 {
+                    if ui.ctx().system_theme() == Some(Theme::Dark) {
+                        2
+                    } else {
+                        3
+                    }
+                } else {
+                    id
+                };
+                self.apply_theme(ui.ctx(), resolved);
+            }
+        }
     }
 }

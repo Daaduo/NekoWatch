@@ -65,7 +65,7 @@ pub(super) fn outcome_label(history: &[Record], r: &Record, c: Colors) -> (Strin
             return ("次轮失败".into(), c.bad);
         }
         if a == 0 || b < a {
-            return ("次轮改善".into(), c.muted);
+            return ("次轮改善".into(), c.ok);
         }
         if a < b {
             return ("次轮变慢".into(), c.warn);
@@ -87,6 +87,27 @@ fn ratio(good: usize, n: usize) -> String {
     }
 }
 impl App {
+    pub(super) fn timer_menu(&mut self, ui: &mut Ui) {
+        let c = self.c;
+        ui.add_enabled_ui(
+            self.connected && !self.busy && !self.state.busy && !self.state.current.is_empty(),
+            |ui| {
+                ui.menu_button("定时", |ui| {
+                    title(ui, "定时锁定");
+                    small(ui, c, format!("在用节点  {}", self.state.current));
+                    for m in [15, 30, 60] {
+                        if ui.button(format!("锁定 {m} 分钟")).clicked() {
+                            ui.close();
+                            self.submit(Request::LockFor(m));
+                        }
+                    }
+                    small(ui, c, "保留测速，暂停自动切换");
+                })
+                .response
+                .on_hover_text("定时锁定");
+            },
+        );
+    }
     pub(super) fn connection_bar(&mut self, ui: &mut Ui) {
         let c = self.c;
         ui.horizontal_wrapped(|ui| {
@@ -102,24 +123,9 @@ impl App {
                 };
                 tag(ui, c, &label, c.warn);
             } else {
-                ui.add_enabled_ui(
-                    self.connected
-                        && !self.busy
-                        && !self.state.busy
-                        && !self.state.current.is_empty(),
-                    |ui| {
-                        ui.menu_button("定时锁定", |ui| {
-                            small(ui, c, format!("在用节点  {}", self.state.current));
-                            for m in [15, 30, 60] {
-                                if ui.button(format!("锁定 {m} 分钟")).clicked() {
-                                    ui.close();
-                                    self.submit(Request::LockFor(m));
-                                }
-                            }
-                            small(ui, c, "保留测速，暂停自动切换");
-                        });
-                    },
-                );
+                if self.tray_options.layout != 0 {
+                    self.timer_menu(ui);
+                }
             }
             if !self.stale() {
                 if !self.state.next_check.is_empty() {
@@ -144,6 +150,7 @@ impl App {
                 && ui.link("查看七天对照").clicked()
             {
                 self.screen(4);
+                self.report = Report::Week;
             }
         });
     }
@@ -151,77 +158,195 @@ impl App {
         let c = self.c;
         let until = self.cfg.strategy.trial_until;
         let t = now();
-        c.card().show(ui,|ui|{
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui|{
-                heading(ui,c,6,if self.draft.guard(){"连接保护"}else{"七天对照"});
-                if self.draft.strategy.trial_until!=until {tag(ui,c,"草稿 · 待保存",c.warn);}
-                if self.draft.guard() {
-                    tag(ui,c,if self.cfg.guard(){"已启用"}else{"保存后接管切换"},c.ok);
-                }else{
-                    let trial=self.draft.strategy.trial_until;
-                    if trial>t{
-                        tag(ui,c,&format!("对照至 {}",dt(trial,"%m-%d %H:%M")),c.blue);
-                    }else if trial>0{tag(ui,c,"七天对照已结束",c.muted);}
-                    if button(ui,c,if trial>t{"停止对照"}else{"开始七天对照"},false){
-                        self.draft.strategy.trial_until=if trial>t{0}else{t+WEEK};
-                    }
-
-                }
-            });
-            if self.draft.guard(){
-                small(ui,c,"失败时加测，切换后 5 秒复核。延迟偏高先观察，确认连续失败可跳过冷却。更换切换方式可退出。");
-            }else{
-                small(ui,c,"对照只复用已有采样，不加测、不接管切换，到期自动停止。切换方式选「连接保护」并保存后才会接管。");
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            if self.draft.strategy.trial_until != until {
+                tag(ui, c, "草稿 · 待保存", c.warn);
             }
-            if until>0 && !self.cfg.guard(){
-                let stats=&self.state.comparison;
-                rule(ui,c);
-                ui.horizontal_wrapped(|ui|{
-                    small(ui,c,format!("同轮对照   {} 轮  ·  约 {:.1} 小时",stats.n,stats.seconds as f64/3600.));
-                    small(ui,c,"先按当轮所用节点统计，再做决策。快速复核的效果无法推算。");
-                });
-                if !self.connected && !self.preview { small(ui,c,"后台未连接，等待刷新");return; }
-                egui::Grid::new("observe-week").num_columns(5).min_col_width((ui.available_width()/5.-14.).max(80.)).show(ui,|ui|{
-                    for text in ["策略","自动切换","每小时约","异常采样","其中失败"]{small(ui,c,text);}
-                    ui.end_row();
-                    for (label,switch,bad,failed) in [("实际",stats.real_changes,stats.real_bad,stats.real_failed),("保护模拟",stats.proposed_changes,stats.proposed_bad,stats.proposed_failed)]{
-                        ui.strong(label);
-                        ui.label(format!("{switch} 次"));
-                        ui.label(if stats.seconds==0{"—".into()}else{format!("{:.2} 次",switch as f64*3600./stats.seconds as f64)});
-                        ui.label(format!("{bad} 轮"));
-                        ui.label(format!("{failed} 轮"));
-                        ui.end_row();
-                    }
-                });
-                ui.collapsing("切回比例、最长连续失败和切后达标率",|ui|{
-                    Grid::new("week-detail").num_columns(5).min_col_width((ui.available_width()/5.-14.).max(80.)).show(ui,|ui|{
-                        for text in ["策略","10 分钟内切回","最长失败估算","下次达标","第 3 次达标"]{small(ui,c,text);}
-                        ui.end_row();
-                        for (name,res,n) in [("实际",&stats.real,stats.real_changes),("保护模拟",&stats.proposed,stats.proposed_changes)]{
-                            ui.label(name);
-                            ui.label(ratio(res.reversals,n));
-                            ui.label(format!("{} 秒",res.worst_failure_secs));
-                            for [pass,all] in res.follow{ui.label(ratio(pass,all));}
-                            ui.end_row();
-                        }
-                    });
-                    for (name,res,n) in [("实际",&stats.real,stats.real_changes),("保护模拟",&stats.proposed,stats.proposed_changes)]{
-                        for (k,pair) in [1,3].into_iter().zip(&res.pairs){
-                            small(ui,c,format!("{name} 第 {k} 轮  {}",pair.summary(n)));
-                        }
-                    }
-                    small(ui,c,"时长按有效采样间隔估计。切后仅统计能连续跟踪到该节点的样本，断档不补算。");
-                });
+            if self.draft.guard() {
+                tag(
+                    ui,
+                    c,
+                    if self.cfg.guard() {
+                        "已启用"
+                    } else {
+                        "保存后接管切换"
+                    },
+                    c.ok,
+                );
+            } else {
+                let trial = self.draft.strategy.trial_until;
+                if trial > t {
+                    tag(
+                        ui,
+                        c,
+                        &format!("对照至 {}", dt(trial, "%m-%d %H:%M")),
+                        c.blue,
+                    );
+                } else if trial > 0 {
+                    tag(ui, c, "七天对照已结束", c.muted);
+                }
+                if button(
+                    ui,
+                    c,
+                    if trial > t {
+                        "停止对照"
+                    } else {
+                        "开始七天对照"
+                    },
+                    false,
+                ) {
+                    self.draft.strategy.trial_until = if trial > t { 0 } else { t + WEEK };
+                }
             }
         });
+        if self.draft.guard() {
+            small(
+                ui,
+                c,
+                "失败时加测，切换后 5 秒复核。延迟偏高先观察，确认连续失败可跳过冷却。更换切换方式可退出。",
+            );
+        } else {
+            small(
+                ui,
+                c,
+                "对照只复用已有采样，不加测、不接管切换，到期自动停止。切换方式选「连接保护」并保存后才会接管。",
+            );
+        }
+        if until > 0 && !self.cfg.guard() {
+            let elapsed = (WEEK - (until - t).clamp(0, WEEK)) as f32 / 86400.;
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.), Sense::hover());
+            let width = (rect.width() + 6.) / 7.;
+            for day in 0..7 {
+                let bar = Rect::from_min_size(
+                    rect.min + vec2(day as f32 * width, 0.),
+                    vec2(width - 6., 7.),
+                );
+                ui.painter().rect_filled(
+                    bar,
+                    4,
+                    if elapsed > day as f32 {
+                        c.accent
+                    } else {
+                        c.soft
+                    },
+                );
+            }
+            let stats = &self.state.comparison;
+            rule(ui, c);
+            ui.horizontal_wrapped(|ui| {
+                small(
+                    ui,
+                    c,
+                    format!(
+                        "同轮对照   {} 轮  ·  约 {:.1} 小时",
+                        stats.n,
+                        stats.seconds as f64 / 3600.
+                    ),
+                );
+                small(
+                    ui,
+                    c,
+                    "先按当轮所用节点统计，再做决策。快速复核的效果无法推算。",
+                );
+            });
+            if !self.connected && !self.preview {
+                small(ui, c, "后台未连接，等待刷新");
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = 4.;
+            report_row(
+                ui,
+                c,
+                &["策略", "自动切换", "每小时约", "异常采样", "其中失败"],
+                true,
+            );
+            for (label, switch, bad, failed) in [
+                (
+                    "实际",
+                    stats.real_changes,
+                    stats.real_bad,
+                    stats.real_failed,
+                ),
+                (
+                    "保护模拟",
+                    stats.proposed_changes,
+                    stats.proposed_bad,
+                    stats.proposed_failed,
+                ),
+            ] {
+                let hourly = if stats.seconds == 0 {
+                    "—".into()
+                } else {
+                    format!("{:.2} 次", switch as f64 * 3600. / stats.seconds as f64)
+                };
+                report_row(
+                    ui,
+                    c,
+                    &[
+                        label,
+                        &format!("{switch} 次"),
+                        &hourly,
+                        &format!("{bad} 轮"),
+                        &format!("{failed} 轮"),
+                    ],
+                    false,
+                );
+            }
+            ui.add_space(12.);
+            title(ui, "切回与恢复");
+            let entries = [
+                ("实际", &stats.real, stats.real_changes),
+                ("保护模拟", &stats.proposed, stats.proposed_changes),
+            ];
+            report_row(
+                ui,
+                c,
+                &[
+                    "策略",
+                    "10 分钟内切回",
+                    "最长失败估算",
+                    "下次达标",
+                    "第 3 次达标",
+                ],
+                true,
+            );
+            for (name, res, n) in entries {
+                let follow = res.follow.map(|[pass, all]| ratio(pass, all));
+                report_row(
+                    ui,
+                    c,
+                    &[
+                        name,
+                        &ratio(res.reversals, n),
+                        &format!("{} 秒", res.worst_failure_secs),
+                        &follow[0],
+                        &follow[1],
+                    ],
+                    false,
+                );
+            }
+            ui.add_space(6.);
+            small(
+                ui,
+                c,
+                "时长按有效采样间隔估计。切后仅统计能连续跟踪到该节点的样本，断档不补算。",
+            );
+            ui.collapsing("同轮样本明细", |ui| {
+                for (name, res, n) in entries {
+                    for (k, pair) in [1, 3].into_iter().zip(&res.pairs) {
+                        small(ui, c, format!("{name} 第 {k} 轮  {}", pair.summary(n)));
+                    }
+                }
+            });
+        }
     }
     pub(super) fn switch_outcomes(&self, ui: &mut Ui) {
         let c = self.c;
         let t = now() - 86400;
         let mut prev: Option<&Record> = None;
         let mut back = 0;
-        let mut total = 0;
+        let mut total = 0_usize;
         let mut good = [0; 2];
         let mut count = [0; 2];
         let mut pairs = [Paired::default(), Paired::default()];
@@ -249,110 +374,185 @@ impl App {
                 }
             }
         }
-        ui.horizontal_wrapped(|ui| {
-            heading(ui, c, 3, "近 24 小时");
-            small(ui, c, format!("自动 {total} 次"));
-            tag(
-                ui,
-                c,
-                &format!("10 分钟内切回 {back} 次"),
-                if back > 0 { c.warn } else { c.muted },
-            );
-            for (i, k) in ["下次", "第 3 次"].iter().enumerate() {
-                small(ui, c, format!("{k}采样达标  {}", ratio(good[i], count[i])));
+        ui.add_space(22.);
+        ui.columns(4, |cols| {
+            for (col, (name, value, color)) in cols.iter_mut().zip([
+                ("自动切换", total.to_string(), c.text),
+                (
+                    "10 分钟内切回",
+                    back.to_string(),
+                    if back > 0 { c.accent } else { c.text },
+                ),
+                ("次轮达标", data::rate(good[0], count[0]), c.ok),
+                ("第 3 轮达标", data::rate(good[1], count[1]), c.ok),
+            ]) {
+                small(col, c, name);
+                col.label(
+                    RichText::new(value)
+                        .font(digits(self.tray_options.digits, 32.))
+                        .color(color),
+                );
             }
         });
-        ui.collapsing("切后收益 · 新旧节点同轮比较", |ui| {
-            for (k, pair) in [1, 3].into_iter().zip(&pairs) {
-                small(ui, c, format!("第 {k} 轮   {}", pair.summary(total)));
-            }
+        ui.add_space(20.);
+        title(ui, "新旧节点同轮比较");
+        report_row(
+            ui,
+            c,
+            &[
+                "常规采样",
+                "两端有记录",
+                "仅新达标",
+                "仅旧达标",
+                "未覆盖",
+                "中位改善",
+            ],
+            true,
+        );
+        for (k, pair) in [1, 3].into_iter().zip(&pairs) {
+            report_row(
+                ui,
+                c,
+                &[
+                    &format!("第 {k} 轮"),
+                    &pair.count.to_string(),
+                    &pair.only_new.to_string(),
+                    &pair.only_old.to_string(),
+                    &total.saturating_sub(pair.count).to_string(),
+                    &pair
+                        .median_gain
+                        .map_or("—".to_owned(), |x| format!("{x:+.1} ms")),
+                ],
+                false,
+            );
             small(
                 ui,
                 c,
-                "中位改善按原节点减新节点计算，只取双方均有响应的常规采样。正数表示延迟降低。",
+                format!(
+                    "失败次数    原节点 {}    新节点 {}",
+                    pair.old_failed, pair.new_failed
+                ),
             );
-        });
+        }
+        ui.add_space(18.);
+        Frame::new()
+            .fill(c.soft)
+            .corner_radius(12)
+            .inner_margin(20)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                title(ui, "如何看改善值");
+                ui.label(
+                    "原节点延迟减去新节点延迟。正数表示换线后更快，只统计双方都响应的常规采样。",
+                );
+                small(
+                    ui,
+                    c,
+                    "中途再次换线或数据不全时标为未覆盖。命令回读确认只代表已经切换。",
+                );
+            });
     }
     pub(super) fn followup_rows(&self, ui: &mut Ui, r: &Record) {
         let c = self.c;
         let checks = results(&self.history, r);
+        ui.add_space(12.);
+        title(ui, "切后收益");
+        report_row(ui, c, &["常规采样", "原节点", "目标节点", "降低"], true);
         for j in [0, 2] {
-            let label = if let Some(x) = checks[j]
-                && x.values.contains_key(&r.before)
+            let label = format!("第 {} 轮", j + 1);
+            if let Some(x) = checks[j]
+                && let Some(&a) = x.values.get(&r.before)
             {
-                format!(
-                    "+{} 秒    原 {}    新 {}",
-                    x.at - r.at,
-                    overview::latency(x, &r.before),
-                    overview::latency(x, &r.current)
-                )
+                let b = x.values[&r.current];
+                let diff = if a > 0 && b > 0 {
+                    format!("{} ms", i64::from(a) - i64::from(b))
+                } else {
+                    "—".into()
+                };
+                report_row(
+                    ui,
+                    c,
+                    &[
+                        &label,
+                        &overview::latency(x, &r.before),
+                        &overview::latency(x, &r.current),
+                        &diff,
+                    ],
+                    false,
+                );
             } else {
-                "未覆盖".into()
-            };
-            small(ui, c, format!("切后第 {} 轮    {label}", j + 1));
+                report_row(ui, c, &[&label, "未覆盖", "—", "—"], false);
+            }
         }
     }
     pub(super) fn period_quality(&self, ui: &mut Ui) {
         let c = self.c;
-        ui.collapsing(
-            "分时段达标率   ·   按本地时间查看当前范围",
-            |ui| {
-                let mut slots = std::collections::BTreeMap::new();
-                for r in self.visible().iter().filter(|r| r.regular()) {
-                    let Some(at) = Local.timestamp_opt(r.at, 0).single() else {
-                        continue;
-                    };
-                    let index = at.hour() as usize / 6;
-                    for (key, ms) in &r.values {
-                        let slot = &mut slots.entry(key).or_insert([(0_usize, 0_usize); 4])[index];
-                        slot.0 += usize::from(*ms > 0 && *ms <= r.limit);
-                        slot.1 += 1;
-                    }
+        title(ui, "分时段达标率");
+        ui.scope(|ui| {
+            let mut slots = std::collections::BTreeMap::new();
+            for r in self.visible().iter().filter(|r| r.regular()) {
+                let Some(at) = Local.timestamp_opt(r.at, 0).single() else {
+                    continue;
+                };
+                let index = at.hour() as usize / 6;
+                for (key, ms) in &r.values {
+                    let slot = &mut slots.entry(key).or_insert([(0_usize, 0_usize); 4])[index];
+                    slot.0 += usize::from(*ms > 0 && *ms <= r.limit);
+                    slot.1 += 1;
                 }
-                Grid::new("hour-result")
-                    .striped(true)
-                    .min_col_width((ui.available_width() / 5. - 14.).max(82.))
-                    .show(ui, |ui| {
-                        for label in ["节点", "00 – 06", "06 – 12", "12 – 18", "18 – 24"]
-                        {
-                            small(ui, c, label);
-                        }
-                        ui.end_row();
-                        for name in self.cfg.names() {
-                            ui.label(name);
-                            for (good, n) in slots.get(name).copied().unwrap_or_default() {
-                                ui.label(ratio(good, n));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                small(
+            }
+            report_row(
+                ui,
+                c,
+                &[
+                    "节点",
+                    "00 – 06 时",
+                    "06 – 12 时",
+                    "12 – 18 时",
+                    "18 – 24 时",
+                ],
+                true,
+            );
+            for name in self.cfg.names() {
+                let values = slots
+                    .get(name)
+                    .copied()
+                    .unwrap_or_default()
+                    .map(|(good, n)| ratio(good, n));
+                report_row(
                     ui,
                     c,
-                    "按各轮当时的阈值统计，排除复核和手动测速。括号内为达标数 / 样本数。",
+                    &[name, &values[0], &values[1], &values[2], &values[3]],
+                    false,
                 );
-            },
-        );
+            }
+            small(
+                ui,
+                c,
+                "按各轮当时的阈值统计，排除复核和手动测速。括号内为达标数 / 样本数。",
+            );
+        });
     }
     pub(super) fn native_help(&self, ui: &mut Ui) {
         let c = self.c;
-        c.card().show(ui,|ui|{
+        ui.scope(|ui|{
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui|{
-                heading(ui,c,5,"使用帮助");
-                let (s,color)=match self.state.follows_group.filter(|_|!self.stale()){
+            let (s,color)=match self.state.follows_group.filter(|_|!self.stale()){
                     Some(true)=>("OpenAI 当前选择链经过节点选择",c.warn),
                     Some(false)=>("OpenAI 当前选择链独立",c.ok),
                     None=>("OpenAI 选择链未确认",c.muted),
                 };
-                tag(ui,c,s,color);
-            });
-            for (name,body) in [
+                Frame::new().inner_margin(16).corner_radius(10).fill(color.gamma_multiply(0.1)).show(ui,|ui|{
+                    ui.set_width(ui.available_width());
+                    ui.colored_label(color,s);
+                    small(ui,c,"仅管理 Clash 的节点选择组。实际请求路径取决于分流规则和代理链。");
+                });
+            for (i,(name,body)) in [
                 ("开会、登录、上传时怎样保持连接？","在总览或 Mini 中锁定 15、30 或 60 分钟。锁定期间继续测速，只阻止本程序自动切换。也可以锁定至本次后台退出。Clash 或服务商仍可能改变出口，选择链不代表真实请求路径或公网 IP。"),
                 ("如何判断是否值得换策略？","在策略中开始七天对照并保存。对比自动切换、异常轮数和其中的失败数。切换减少而失败增多时，建议继续保留原策略。对照只使用现有样本，启用连接保护后才会额外复核。"),
                 ("稳定分和备选节点怎么算？","取最近最多 10 次采样。达标率占 35%，本轮速度 25%，平均速度 15%，抖动 15%，未失败比例 10%。备选排除当前节点和本轮未达标节点，先选优先组。只有连接保护按这套评分切换。"),
                 ("全部超时、检测中断或无法切换怎么办？","全部失败时用备用网址诊断，保留当前节点。请检查本地网络、Clash Verge 运行状态和选择组。锁定、暂停、手动选到名单外或无健康候选时不会自动切换。重启后台将解除本次锁定。")
-            ]{ui.collapsing(name,|ui|{guide(ui,c,body);});}
+            ].into_iter().enumerate(){ui.add_space(6.);CollapsingHeader::new(RichText::new(name).font(font(15.))).default_open(i==0).show(ui,|ui|{small(ui,c,body);});rule(ui,c);}
         });
     }
 }

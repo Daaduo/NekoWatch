@@ -21,8 +21,8 @@ pub fn rgb(x: u32) -> Color32 {
     Color32::from_rgb((x >> 16) as u8, (x >> 8) as u8, x as u8)
 }
 impl Colors {
-    pub fn get(dark: bool) -> Self {
-        let p = clash_node_watch::display::Palette::new(dark);
+    pub fn get(theme: u8) -> Self {
+        let p = clash_node_watch::display::Palette::theme(theme);
         Self {
             nav: rgb(p.nav),
             on_accent: rgb(p.on),
@@ -40,9 +40,18 @@ impl Colors {
             bad: rgb(p.bad),
         }
     }
+    pub fn action(self) -> Color32 {
+        if self.accent == rgb(0xbb482c) {
+            self.text
+        } else {
+            self.accent
+        }
+    }
     pub fn card(self) -> Frame {
         Frame::new()
-            .inner_margin(Margin::symmetric(10, 9))
+            .inner_margin(Margin::symmetric(13, 11))
+            .corner_radius(10)
+            .stroke((1., self.border))
             .fill(self.surface)
     }
     pub fn apply(self, ctx: &Context, dark: bool) {
@@ -54,9 +63,10 @@ impl Colors {
             Visuals::light()
         };
         v.override_text_color = Some(self.text);
+        v.hyperlink_color = self.accent;
         v.panel_fill = self.bg;
         v.window_fill = self.surface;
-        v.window_corner_radius = CornerRadius::same(6);
+        v.window_corner_radius = CornerRadius::same(12);
         style.spacing.window_margin = Margin::same(20);
         v.extreme_bg_color = self.soft;
         v.faint_bg_color = self.soft;
@@ -80,8 +90,17 @@ impl Colors {
             w.corner_radius = CornerRadius::same(6);
             w.expansion = 0.;
         }
+        v.widgets.inactive.fg_stroke.color = self.muted;
+        v.widgets.hovered.fg_stroke.color = self.accent;
+        v.widgets.active.fg_stroke.color = self.accent;
+        style.spacing.scroll.bar_width = 5.;
+        style.spacing.scroll.floating_width = 3.;
+        style.spacing.scroll.foreground_color = true;
+        style.spacing.scroll.interact_handle_opacity = 0.7;
+        style.spacing.scroll.active_handle_opacity = 0.35;
+        style.spacing.scroll.dormant_handle_opacity = 0.16;
         style.visuals = v;
-        style.animation_time = 0.125;
+        style.animation_time = 0.16;
         style.spacing.item_spacing = vec2(10., 11.);
         style.spacing.button_padding = vec2(10., 6.);
         style.spacing.interact_size = vec2(38., 30.);
@@ -129,11 +148,94 @@ pub fn fonts(ctx: &Context) {
     defs.families
         .entry(FontFamily::Name("title".into()))
         .or_insert_with(|| vec!["Ubuntu-Light".into()]);
+    for (family, file) in [
+        ("serif", "georgiab.ttf"),
+        ("sans", "segoeuib.ttf"),
+        ("mono", "consolab.ttf"),
+    ] {
+        let mut fallback = defs.families[&FontFamily::Name("title".into())].clone();
+        if let Ok(data) = std::fs::read(dir.join(file)) {
+            defs.font_data
+                .insert(family.into(), Arc::new(FontData::from_owned(data)));
+            fallback.insert(0, family.into());
+        }
+        defs.families
+            .insert(FontFamily::Name(family.into()), fallback);
+    }
     ctx.set_fonts(defs);
+}
+pub fn digits(mode: u8, sz: f32) -> FontId {
+    FontId::new(
+        sz,
+        FontFamily::Name(
+            match mode {
+                1 => "sans",
+                2 => "mono",
+                _ => "serif",
+            }
+            .into(),
+        ),
+    )
 }
 pub fn font(sz: f32) -> FontId {
     FontId::new(sz, FontFamily::Name("title".into()))
 }
+pub fn page_title(ui: &mut Ui, label: &str) {
+    ui.label(RichText::new(label).font(font(22.)));
+}
+
+pub fn switch_row(ui: &mut Ui, c: Colors, name: &str, hint: &str, on: &mut bool) -> bool {
+    let height = if hint.is_empty() { 36. } else { 54. };
+    let (r, mut response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, name));
+    let amount = if motion(ui.ctx()) == 0 {
+        f32::from(*on)
+    } else {
+        ui.ctx()
+            .animate_bool_with_time(response.id.with(name), *on, 0.16)
+    };
+    let p = ui.painter();
+    let track = Rect::from_center_size(r.right_center() - vec2(24., 0.), vec2(42., 23.));
+    p.rect_filled(
+        track,
+        12,
+        c.muted.gamma_multiply(0.42).lerp_to_gamma(c.accent, amount),
+    );
+    p.circle_filled(
+        track.left_center() + vec2(11.5 + 19. * amount, 0.),
+        8.5,
+        Color32::WHITE,
+    );
+    if response.has_focus() {
+        p.rect_stroke(track.expand(3.), 14, (1., c.accent), StrokeKind::Outside);
+    }
+    let left = p.with_clip_rect(p.clip_rect().intersect(r.with_max_x(track.left() - 8.)));
+    label_at(
+        &left,
+        r.left_center() - vec2(0., if hint.is_empty() { 0. } else { 11. }),
+        Align2::LEFT_CENTER,
+        name,
+        14.,
+        c.text,
+    );
+    if !hint.is_empty() {
+        label_at(
+            &left,
+            r.left_center() + vec2(0., 11.),
+            Align2::LEFT_CENTER,
+            hint,
+            12.5,
+            c.muted,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand).changed()
+}
+
 pub fn title(ui: &mut Ui, label: &str) {
     ui.label(RichText::new(label).font(font(16.)));
 }
@@ -146,42 +248,29 @@ pub fn button(ui: &mut Ui, c: Colors, label: &str, primary: bool) -> bool {
         "立即测速" | "锁定节点" | "解除锁定" | "暂停监测" | "恢复监测" | "运行对照"
     ) {
         let ink = if primary { c.on_accent } else { c.text };
-        let (rect, resp) = ui.allocate_exact_size(vec2(101., 34.), Sense::click());
+        let width = if label == "立即测速" && ui.ctx().screen_rect().width() >= 1050. {
+            134.
+        } else {
+            101.
+        };
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 38.), Sense::click());
         let p = ui.painter();
-        let hover = resp.hovered() || resp.has_focus();
-        let fill = if primary {
-            if hover {
-                c.accent.lerp_to_gamma(c.text, 0.10)
-            } else {
-                c.accent
-            }
-        } else if hover {
-            c.tint
-        } else {
-            c.surface
-        };
-        let strength = ui
-            .ctx()
-            .animate_bool_with_time(resp.id.with("hover"), hover, 0.1);
-        let base = if primary { c.accent } else { c.surface };
+        let base = if primary { c.action() } else { c.soft };
         let over = if primary {
-            c.accent.lerp_to_gamma(c.text, 0.12)
+            base.lerp_to_gamma(c.bg, 0.16)
         } else {
             c.tint
         };
-        let fill = if resp.is_pointer_button_down_on() {
-            fill.lerp_to_gamma(c.text, 0.13)
+        let rect = rect.shrink(if resp.is_pointer_button_down_on() {
+            1.
         } else {
-            base.lerp_to_gamma(over, strength)
-        };
-        p.rect_filled(rect, 5, fill);
-        p.rect_stroke(
-            rect,
-            5,
-            (1., if hover || primary { c.blue } else { c.border }),
-            StrokeKind::Inside,
-        );
-        let pos = rect.left_center() + vec2(17., 0.);
+            0.
+        });
+        p.rect_filled(rect, 9, base.lerp_to_gamma(over, hover_amount(ui, &resp)));
+        if resp.has_focus() {
+            p.rect_stroke(rect, 9, (1., c.blue), StrokeKind::Inside);
+        }
+        let pos = rect.center() - vec2(34., 0.);
         let path = |points: &[(f32, f32)]| {
             p.add(Shape::line(
                 points.iter().map(|(x, y)| pos + vec2(*x, *y)).collect(),
@@ -226,31 +315,30 @@ pub fn button(ui: &mut Ui, c: Colors, label: &str, primary: bool) -> bool {
     let text = RichText::new(label).color(if primary { c.on_accent } else { c.text });
     ui.add(
         Button::new(text)
-            .min_size(vec2(60., 34.))
-            .corner_radius(5)
-            .fill(if primary { c.accent } else { c.surface })
-            .stroke(Stroke::new(
-                1_f32,
-                if primary { c.accent } else { c.border },
-            )),
+            .min_size(vec2(if primary { 106. } else { 68. }, 36.))
+            .corner_radius(8)
+            .fill(if primary { c.action() } else { c.soft })
+            .stroke(Stroke::NONE),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
     .clicked()
 }
 pub fn segment(ui: &mut Ui, c: Colors, label: &str, selected: bool) -> bool {
+    let strength = if motion(ui.ctx()) == 0 {
+        if selected { 1. } else { 0. }
+    } else {
+        ui.ctx()
+            .animate_bool_with_time(ui.next_auto_id().with(("segment", label)), selected, 0.16)
+    };
     ui.add(
-        Button::new(
-            RichText::new(label)
-                .size(13.)
-                .color(if selected { c.blue } else { c.muted }),
-        )
+        Button::new(RichText::new(label).size(13.).color(if selected {
+            c.accent
+        } else {
+            c.muted
+        }))
         .min_size(vec2(34., 26.))
         .corner_radius(6)
-        .fill(if selected {
-            c.tint
-        } else {
-            Color32::TRANSPARENT
-        })
+        .fill(c.tint.gamma_multiply(strength))
         .stroke(Stroke::NONE),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
@@ -359,18 +447,33 @@ pub fn label_at(p: &Painter, pos: Pos2, anchor: Align2, s: impl ToString, sz: f3
     p.text(pos, anchor, s.to_string(), font(sz), col);
 }
 pub fn tag(ui: &mut Ui, c: Colors, s: &str, col: Color32) -> Response {
-    ui.label(
-        RichText::new(s)
-            .size(13.)
-            .color(if col == c.ok { c.muted } else { col }),
+    ui.add(
+        Button::new(RichText::new(s).size(12.5).color(col))
+            .fill(c.surface.lerp_to_gamma(col, 0.095))
+            .stroke(Stroke::NONE)
+            .sense(Sense::hover())
+            .corner_radius(14)
+            .min_size(vec2(0., 27.)),
     )
 }
-pub fn heading(ui: &mut Ui, c: Colors, id: usize, name: &str) {
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(21., 23.), Sense::hover());
-        icon(ui.painter(), r.center(), id, c.muted);
-        title(ui, name);
-    });
+pub fn dialog_title(ui: &mut Ui, c: Colors, name: &str) -> bool {
+    let close = ui
+        .horizontal(|ui| {
+            ui.label(RichText::new(name).font(font(18.)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_sized(
+                    [28., 28.],
+                    Button::new(RichText::new("×").size(20.).color(c.muted)).frame(false),
+                )
+                .on_hover_text("关闭")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            })
+            .inner
+        })
+        .inner;
+    ui.add_space(6.);
+    close
 }
 pub fn guide(ui: &mut Ui, c: Colors, value: impl Into<String>) {
     Frame::new()
@@ -387,4 +490,90 @@ pub fn guide(ui: &mut Ui, c: Colors, value: impl Into<String>) {
 pub fn rule(ui: &mut Ui, c: Colors) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
     ui.painter().hline(r.x_range(), r.top(), (1., c.border));
+}
+
+pub fn motion(ctx: &Context) -> u8 {
+    ctx.data(|d| d.get_temp::<u8>(Id::new("motion-level")))
+        .unwrap_or(0)
+}
+pub fn hover_amount(ui: &Ui, r: &Response) -> f32 {
+    let on = r.hovered() || r.has_focus();
+    if motion(ui.ctx()) == 0 {
+        return if on { 1. } else { 0. };
+    }
+    ui.ctx()
+        .animate_bool_with_time(r.id.with("hover"), on, 0.125)
+}
+/// A fixed slot tracks the newest event. A new key interrupts the previous transition.
+pub fn reveal(ctx: &Context, slot: &str, event: impl std::hash::Hash, seconds: f32) -> f32 {
+    let mode = motion(ctx);
+    if mode == 0 {
+        return 1.;
+    }
+    let key = Id::new(event);
+    let at = ctx.input(|i| i.time);
+    let frame = ctx.cumulative_frame_nr();
+    let start = ctx.data_mut(|d| {
+        let v = d.get_temp_mut_or_insert_with(Id::new(("reveal", slot)), || (key, at, frame));
+        if v.0 != key || frame.saturating_sub(v.2) > 1 {
+            *v = (key, at, frame);
+        }
+        v.2 = frame;
+        v.1
+    });
+    let duration = if mode == 1 {
+        seconds.min(0.16)
+    } else {
+        seconds
+    };
+    let t = ((at - start) as f32 / duration).clamp(0., 1.);
+    if t < 1. {
+        ctx.request_repaint();
+    }
+    1. - (1. - t).powi(3)
+}
+
+pub fn stagger(ui: &Ui, progress: f32, index: usize) -> f32 {
+    if motion(ui.ctx()) != 2 {
+        return 1.;
+    }
+    0.22 + 0.78 * (progress * 1.5 - index.min(4) as f32 * 0.125).clamp(0., 1.)
+}
+pub fn pending(ui: &mut Ui, c: Colors) {
+    if motion(ui.ctx()) == 0 {
+        dot(ui, c.accent);
+    } else {
+        ui.add(Spinner::new().size(16.).color(c.accent));
+    }
+}
+
+pub fn report_row(ui: &mut Ui, c: Colors, values: &[&str], head: bool) {
+    let (r, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), if head { 32. } else { 38. }),
+        Sense::hover(),
+    );
+    let p = ui.painter();
+    if head {
+        p.rect_filled(r, 6, c.soft);
+    } else {
+        p.hline(r.x_range(), r.bottom(), (1., c.border.gamma_multiply(0.65)));
+    }
+    let mut x = r.left() + 10.;
+    for (i, value) in values.iter().enumerate() {
+        let w = if i == 0 {
+            r.width() * 0.23
+        } else {
+            r.width() * 0.77 / (values.len() - 1) as f32
+        };
+        clipped(
+            p,
+            Rect::from_min_size(pos2(x, r.top()), vec2(w - 14., r.height())),
+            value,
+            if head { c.muted } else { c.text },
+        );
+        x += w;
+    }
+    if !head {
+        response.on_hover_text(values.join("   ·   "));
+    }
 }

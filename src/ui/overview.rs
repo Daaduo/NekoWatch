@@ -1,7 +1,127 @@
 use super::*;
 use chrono::{Local, NaiveDate, TimeZone};
 use data::{rate, stats};
-use egui_plot::{HLine, Line, LineStyle, MarkerShape, Plot, Points, VLine};
+use egui_plot::{
+    HLine, Line, LineStyle, MarkerShape, Plot, PlotBounds, PlotGeometry, PlotItem, PlotItemBase,
+    PlotTransform, Points, VLine,
+};
+
+// Monotone cubic interpolation in screen space. Keep each measurement and flatten
+// tangents at extrema so an interpolated segment can never invent a threshold crossing.
+pub(super) fn smooth_path(points: &[Pos2]) -> Vec<Pos2> {
+    let mut path = Vec::with_capacity(points.len());
+    let slope = |a: Pos2, b: Pos2| {
+        if b.x > a.x {
+            (b.y - a.y) / (b.x - a.x)
+        } else {
+            0.
+        }
+    };
+    let tangent = |i: usize| {
+        if i == 0 {
+            return slope(points[0], points[1]);
+        }
+        if i + 1 == points.len() {
+            return slope(points[i - 1], points[i]);
+        }
+        let l = slope(points[i - 1], points[i]);
+        let r = slope(points[i], points[i + 1]);
+        if l * r <= 0. {
+            0.
+        } else {
+            2. * l * r / (l + r)
+        }
+    };
+    for (i, pair) in points.windows(2).enumerate() {
+        let (a, b) = (pair[0], pair[1]);
+        path.push(a);
+        let dx = b.x - a.x;
+        if dx < 3. {
+            continue;
+        }
+        let steps = (dx.ceil() as usize).min(24);
+        let (m0, m1) = (dx * tangent(i), dx * tangent(i + 1));
+        for j in 1..steps {
+            let t = j as f32 / steps as f32;
+            let y =
+                a.y + (b.y - a.y) * t * t * (3. - 2. * t) + t * (1. - t) * ((1. - t) * m0 - t * m1);
+            path.push(pos2(a.x + dx * t, y.clamp(a.y.min(b.y), a.y.max(b.y))));
+        }
+    }
+    path.extend(points.last().copied());
+    path
+}
+
+pub(super) fn wash(curve: &[Pos2], baseline: f32, height: f32, color: Color32) -> Shape {
+    let mut mesh = Mesh::default();
+    for &point in curve {
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(
+            point,
+            color.gamma_multiply(((baseline - point.y) / height.max(1.)).clamp(0., 1.)),
+        );
+        mesh.colored_vertex(pos2(point.x, baseline), Color32::TRANSPARENT);
+        if i > 0 {
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i, i - 1, i + 1);
+        }
+    }
+    Shape::mesh(mesh)
+}
+
+// Let egui_plot manage bounds, zoom and panning from the original series.
+struct Trend {
+    line: Line<'static>,
+    stroke: Stroke,
+    shaded: bool,
+}
+impl PlotItem for Trend {
+    fn shapes(&self, _: &Ui, tr: &PlotTransform, shapes: &mut Vec<Shape>) {
+        let PlotGeometry::Points(points) = self.geometry() else {
+            return;
+        };
+        let range = tr.bounds().range_x();
+        let lo = points
+            .partition_point(|p| p.x < *range.start())
+            .saturating_sub(2);
+        let hi = (points.partition_point(|p| p.x <= *range.end()) + 2).min(points.len());
+        let visible: Vec<_> = points[lo..hi]
+            .iter()
+            .map(|p| tr.position_from_point(p))
+            .collect();
+        let path = smooth_path(&visible);
+        if path.len() < 2 {
+            return;
+        }
+        if self.shaded {
+            shapes.push(wash(
+                &path,
+                tr.position_from_point_y(0.),
+                tr.frame().height(),
+                self.stroke.color.gamma_multiply(0.32),
+            ));
+        }
+        shapes.push(Shape::line(path, self.stroke));
+    }
+    fn initialize(&mut self, range: std::ops::RangeInclusive<f64>) {
+        self.line.initialize(range);
+    }
+    fn color(&self) -> Color32 {
+        self.stroke.color
+    }
+    fn geometry(&self) -> PlotGeometry<'_> {
+        self.line.geometry()
+    }
+    fn bounds(&self) -> PlotBounds {
+        self.line.bounds()
+    }
+    fn base(&self) -> &PlotItemBase {
+        self.line.base()
+    }
+    fn base_mut(&mut self) -> &mut PlotItemBase {
+        self.line.base_mut()
+    }
+}
 
 pub fn latency(r: &Record, n: &str) -> String {
     match r.values.get(n) {
@@ -181,18 +301,37 @@ impl App {
         let h = rows.partition_point(|r| r.at <= b);
         &rows[l.min(h)..h]
     }
+    pub(super) fn plot_height(&self, ui: &Ui) -> f32 {
+        let height = ui.ctx().screen_rect().height();
+        if self.tray_options.layout == 0 {
+            return (height - if height < 660. { 463. } else { 495. }).clamp(153., 400.);
+        }
+        (height - 597.).clamp(157., 400.)
+    }
     pub fn chart(&mut self, ui: &mut Ui, detail: bool) {
         let c = self.c;
         let multi = detail || self.compare;
         let current = self.observed().to_owned();
         let tight = self.dense || ui.ctx().screen_rect().height() < 735.;
-        let narrow = ui.available_width() < 786.;
+        let narrow = ui.available_width() < 786. || self.focus.is_some();
         let active = self.state.current.clone();
+        let palette: Vec<_> = self.cfg.names().cloned().collect();
+        let dark = self.dark;
         let line_color = |n: &str| {
             if !multi || n == active {
                 c.blue
             } else {
-                c.muted
+                let idx = palette
+                    .iter()
+                    .filter(|v| **v != active)
+                    .position(|v| v == n)
+                    .unwrap_or(0);
+                [
+                    c.ok,
+                    if dark { rgb(0x91b8ff) } else { rgb(0x46658a) },
+                    c.warn,
+                    c.muted,
+                ][idx % 4]
             }
         };
         let names = if multi {
@@ -200,14 +339,19 @@ impl App {
         } else {
             vec![current.clone()]
         };
-        c.card().show(ui, |ui| {
+        (if detail || self.tray_options.layout == 0 {
+            Frame::new()
+        } else {
+            c.card()
+        })
+        .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = if tight { 5. } else { 9. };
             ui.horizontal(|ui| {
                 title(
                     ui,
                     if multi {
-                        "节点对比"
+                        "延迟对比"
                     } else {
                         "延迟趋势"
                     },
@@ -218,7 +362,19 @@ impl App {
                         self.reset_plot = true;
                         self.hidden.clear();
                     }
-                    if !narrow {
+                    if self.focus.is_some() {
+                        let w = (ui.available_width() - 215.).clamp(48., 190.);
+                        ui.add_sized(
+                            [w, 26.],
+                            Label::new(RichText::new(format!("查看 · {current}")).color(c.accent))
+                                .truncate(),
+                        )
+                        .on_hover_text(&current);
+                        if segment(ui, c, "跟随当前", false) {
+                            self.focus = None;
+                            self.reset_plot = true;
+                        }
+                    } else if !narrow {
                         small(ui, c, format!("阈值 {} ms", self.cfg.monitor.max_latency));
                     }
                 } else {
@@ -226,9 +382,64 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if detail {
+                        if segment(ui, c, "全部对比", false) {
+                            self.hidden.clear();
+                            self.reset_plot = true;
+                        }
                         if segment(ui, c, "重置视图", false) {
                             self.reset_plot = true;
                             self.hidden.clear();
+                        }
+                    } else if self.focus.is_none() && self.tray_options.layout == 0 {
+                        let old = self.range;
+                        ui.menu_button(
+                            if self.range > 2 {
+                                RANGES[self.range].0
+                            } else {
+                                "…"
+                            },
+                            |ui| {
+                                for (i, (label, _)) in RANGES.iter().enumerate().skip(3) {
+                                    if ui.selectable_value(&mut self.range, i, *label).clicked() {
+                                        ui.close();
+                                    }
+                                }
+                                if ui.button("重置视图").clicked() {
+                                    self.reset_plot = true;
+                                    self.hidden.clear();
+                                    ui.close();
+                                }
+                                if ui.button(self.cfg.strategy.mode.title()).clicked() {
+                                    self.screen(4);
+                                    ui.close();
+                                }
+                            },
+                        );
+                        for (i, (label, _)) in RANGES[..3].iter().enumerate().rev() {
+                            let active = self.range == i;
+                            let tab = ui.add(
+                                Button::new(RichText::new(*label).size(13.).color(if active {
+                                    c.accent
+                                } else {
+                                    c.muted
+                                }))
+                                .frame(false)
+                                .min_size(vec2(59., 30.)),
+                            );
+                            if active {
+                                ui.painter().hline(
+                                    tab.rect.shrink(8.).x_range(),
+                                    tab.rect.bottom(),
+                                    (1.5, c.accent),
+                                );
+                            }
+                            if tab.clicked() {
+                                self.range = i;
+                            }
+                        }
+                        if old != self.range {
+                            self.custom = None;
+                            self.span();
                         }
                     } else if narrow {
                         let old = self.range;
@@ -251,34 +462,64 @@ impl App {
                 });
             });
             if multi {
+                let mut toggle = None;
+                let last = self
+                    .visible()
+                    .iter()
+                    .rev()
+                    .find(|r| r.regular())
+                    .map(|r| &r.values);
                 ui.horizontal_wrapped(|ui| {
                     for n in &names {
                         let on = !self.hidden.contains(n);
-                        dot(ui, if on { line_color(n) } else { c.border });
-                        let resp = ui.add(
-                            Label::new(RichText::new(n).size(13.).color(if on {
-                                c.text
-                            } else {
-                                c.muted
-                            }))
-                            .sense(Sense::click()),
+                        let resp = ui
+                            .horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.;
+                                dot(ui, if on { line_color(n) } else { c.border });
+                                ui.add(
+                                    Label::new(RichText::new(n).size(13.).color(if on {
+                                        c.text
+                                    } else {
+                                        c.muted
+                                    }))
+                                    .sense(Sense::hover()),
+                                );
+                                if on && let Some(&value) = last.and_then(|values| values.get(n)) {
+                                    let label = if value == 0 {
+                                        "失败".to_owned()
+                                    } else {
+                                        format!("{value} ms")
+                                    };
+                                    ui.label(RichText::new(label).size(12.).color(if value == 0 {
+                                        c.bad
+                                    } else {
+                                        line_color(n)
+                                    }));
+                                }
+                            })
+                            .response;
+                        let resp = ui.interact(
+                            resp.rect,
+                            ui.make_persistent_id(("legend", n)),
+                            Sense::click(),
                         );
                         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            if on {
-                                self.hidden.insert(n.clone());
-                            } else {
-                                self.hidden.remove(n);
-                            }
+                            toggle = Some(n);
                         }
                     }
                 });
+                if let Some(n) = toggle
+                    && !self.hidden.remove(n)
+                {
+                    self.hidden.insert(n.clone());
+                }
             }
             let (a, b) = self.window();
             let x = |t: i64| (t - a) as f64;
             let height = if detail {
-                225.
+                (ui.ctx().screen_rect().height() * 0.205).clamp(125., 212.)
             } else {
-                (ui.ctx().screen_rect().height() - 590.).clamp(155., 420.)
+                self.plot_height(ui)
             };
             let reset = std::mem::take(&mut self.reset_plot);
             let rows = self.visible();
@@ -307,12 +548,13 @@ impl App {
             let threshold = f64::from(self.cfg.monitor.max_latency);
             let mut plot = Plot::new(("delay", detail, multi, self.range, self.custom, &current))
                 .height(height)
-                .set_margin_fraction(vec2(0.014, 0.075))
+                .set_margin_fraction(vec2(0.02, 0.065))
                 .show_background(false)
                 .allow_scroll(false)
                 .allow_zoom([true, false])
                 .allow_drag([true, false])
                 .show_grid([false, true])
+                .grid_spacing(8.0..=3600.0)
                 .show_x(false)
                 .show_y(false)
                 .include_y(0.)
@@ -321,7 +563,14 @@ impl App {
                 .include_x(x(b))
                 .y_grid_spacer(move |grid| {
                     let (low, high) = grid.bounds;
-                    let min = (high - low) / if height < 185. { 4. } else { 5. };
+                    let min = (high - low)
+                        / if !multi {
+                            3.
+                        } else if height < 185. {
+                            4.
+                        } else {
+                            5.
+                        };
                     let step = [
                         5., 10., 20., 25., 50., 75., 100., 150., 200., 250., 300., 400., 500.,
                         750., 1000., 1500., 2000., 3000., 4000., 5000., 7500., 10000.,
@@ -378,14 +627,26 @@ impl App {
             if reset {
                 plot = plot.reset();
             }
-            ui.visuals_mut().widgets.noninteractive.fg_stroke.color = c.muted;
-            ui.visuals_mut().widgets.noninteractive.bg_stroke.color = c.border;
+            let previous_text = ui.visuals().override_text_color;
+            let previous_font = TextStyle::Body.resolve(ui.style());
+            ui.visuals_mut().override_text_color = Some(c.muted);
+            ui.style_mut()
+                .text_styles
+                .insert(TextStyle::Body, FontId::proportional(12.));
 
+            let full = motion(ui.ctx()) == 2;
+            let transition = reveal(
+                ui.ctx(),
+                "plot",
+                (&current, detail, multi, self.range, self.custom, self.dark),
+                0.65,
+            );
+            let pulse = reveal(ui.ctx(), "plot-end", rows.last().map(|r| r.at), 0.58);
             let result = plot.show(ui, |p| {
                 p.hline(
                     HLine::new("阈值", threshold)
-                        .style(LineStyle::dashed_dense())
-                        .color(c.muted.gamma_multiply(0.72))
+                        .style(LineStyle::Dashed { length: 4. })
+                        .color(c.warn.gamma_multiply(0.46))
                         .allow_hover(false),
                 );
                 for r in rows
@@ -398,8 +659,8 @@ impl App {
                 {
                     p.vline(
                         VLine::new(format!("切换 {}", r.at), x(r.at))
-                            .style(LineStyle::dotted_dense())
-                            .color(c.muted.gamma_multiply(0.6))
+                            .style(LineStyle::dotted_loose())
+                            .color(c.muted.gamma_multiply(0.43))
                             .allow_hover(false),
                     );
                 }
@@ -423,21 +684,19 @@ impl App {
                                     .allow_hover(false),
                             );
                         } else {
-                            p.line(
-                                Line::new(name, pts)
-                                    .style(if multi && n != &self.state.current {
-                                        LineStyle::dashed_dense()
-                                    } else {
-                                        LineStyle::Solid
-                                    })
-                                    .color(col)
-                                    .width(if !multi || n == &self.state.current {
-                                        2.3
-                                    } else {
-                                        1.55_f32
-                                    })
-                                    .allow_hover(false),
+                            let primary = !multi || n == &self.state.current;
+                            let stroke = Stroke::new(
+                                if primary { 2.25 } else { 1.5_f32 },
+                                c.surface.lerp_to_gamma(
+                                    col,
+                                    (0.35 + transition * 0.65) * if primary { 1. } else { 0.80 },
+                                ),
                             );
+                            p.add(Trend {
+                                line: Line::new(name, pts).allow_hover(false),
+                                stroke,
+                                shaded: !multi,
+                            });
                         }
                     }
                     if !series.failures.is_empty() {
@@ -475,6 +734,20 @@ impl App {
                 );
                 Some(snap)
             });
+            ui.visuals_mut().override_text_color = previous_text;
+            ui.style_mut()
+                .text_styles
+                .insert(TextStyle::Body, previous_font);
+            if full && transition < 1. && !result.response.hovered() {
+                let frame = *result.transform.frame();
+                let mut curtain = frame;
+                curtain.min.x += transition * frame.width();
+                ui.painter().rect_filled(
+                    curtain,
+                    0,
+                    c.surface.gamma_multiply(0.88 * (1. - transition)),
+                );
+            }
             if !multi {
                 let tr = &result.transform;
                 let mask = tr.frame().intersect(ui.clip_rect());
@@ -487,45 +760,24 @@ impl App {
                         tr.position_from_point_y(v.into()),
                     );
                     let p = ui.painter().with_clip_rect(mask);
-                    let color = c.blue;
+                    let color = if v > r.limit { c.warn } else { c.accent };
 
-                    p.circle_filled(pos, 3.7, color);
-                    p.circle_stroke(pos, 3.7, (1.4, c.surface));
-                    if mask.contains(pos)
-                        && mask.width() > 125.
-                        && mask.height() > 80.
-                        && !result.response.hovered()
-                    {
-                        let galley = p.layout_no_wrap(
-                            format!("{v} ms"),
-                            font(12.),
-                            if v > r.limit { c.warn } else { color },
+                    if full && pulse < 1. {
+                        p.circle_filled(
+                            pos,
+                            6. + pulse * 12.,
+                            color.gamma_multiply(0.4 * (1. - pulse)),
                         );
-                        let size = galley.size() + vec2(13., 6.);
-                        let left = (pos.x - size.x + 7.)
-                            .clamp(mask.left() + 1., mask.right() - size.x - 1.);
-                        let top = if pos.y < mask.top() + size.y + 14. {
-                            pos.y + 11.
-                        } else {
-                            pos.y - size.y - 11.
-                        };
-                        let badge = Rect::from_min_size(pos2(left, top), size);
-                        p.rect_filled(badge, 5, c.bg);
-                        p.rect_stroke(
-                            badge,
-                            5,
-                            (1., color.gamma_multiply(0.7)),
-                            StrokeKind::Inside,
-                        );
-                        p.galley(badge.min + vec2(6.5, 3.), galley, color);
                     }
+                    p.circle_filled(pos, 8., color.gamma_multiply(0.14));
+                    p.circle_filled(pos, 5., c.bg);
+                    p.circle_filled(pos, 3.5, color);
                 }
             }
             if multi {
                 let tr = &result.transform;
                 let mask = tr.frame().intersect(ui.clip_rect());
                 let p = ui.painter().with_clip_rect(mask);
-                let mut occupied = Vec::<Rect>::new();
                 for n in names.iter().filter(|n| !self.hidden.contains(*n)) {
                     if let Some(row) = rows.iter().rev().find(|r| r.regular())
                         && let Some(&ms) = row.values.get(n)
@@ -540,29 +792,32 @@ impl App {
                         }
                         let col = line_color(n);
                         p.circle_filled(pos, 3., col);
-                        let w = 108_f32.min(mask.width());
-                        let mut rect = Rect::from_min_size(
-                            pos2((pos.x - w - 6.).max(mask.left()), pos.y - 22.),
-                            vec2(w, 20.),
-                        );
-                        for dy in [0., 24., -22., 46., -44., 68., -66., 90.] {
-                            let test = rect.translate(vec2(0., dy));
-                            if mask.contains_rect(test)
-                                && !occupied.iter().any(|r| r.intersects(test))
-                            {
-                                rect = test;
-                                p.rect_filled(rect, 3, c.bg);
-                                clipped(&p, rect, &format!("{n}  {ms}"), col);
-                                occupied.push(rect);
-                                break;
-                            }
-                        }
+                        p.circle_stroke(pos, 3.4, (1., c.surface));
                     }
                 }
             }
             if let Some(r) = result.inner {
-                result.response.on_hover_ui_at_pointer(|ui| {
+                let tr = &result.transform;
+                let p = ui
+                    .painter()
+                    .with_clip_rect(tr.frame().intersect(ui.clip_rect()));
+                for n in names.iter().filter(|n| !multi || !self.hidden.contains(*n)) {
+                    if let Some(&v) = r.values.get(n)
+                        && v > 0
+                    {
+                        let pos = pos2(
+                            tr.position_from_point_x(x(r.at)),
+                            tr.position_from_point_y(v.into()),
+                        );
+                        p.circle_filled(pos, 4.5, c.surface);
+                        p.circle_filled(pos, 3., line_color(n));
+                    }
+                }
+                result.response.clone().on_hover_ui_at_pointer(|ui| {
                     ui.strong(dt(r.at, "%m-%d  %H:%M:%S"));
+                    if !multi {
+                        small(ui, c, format!("阈值 {} ms", r.limit));
+                    }
                     for n in names.iter().filter(|n| !multi || !self.hidden.contains(*n)) {
                         ui.horizontal(|ui| {
                             dot(ui, line_color(n));
@@ -587,6 +842,21 @@ impl App {
                     }
                 });
             }
+            if detail {
+                return;
+            }
+            if self.tray_options.layout == 0 && !multi {
+                let s = &self.series.get(rows, &current).stats;
+                if result.inner.is_none() {
+                    result.response.on_hover_text_at_pointer(format!(
+                        "{} 次采样   失败 {} 次   阈值 {} ms",
+                        s.count,
+                        s.count - s.ok,
+                        self.cfg.monitor.max_latency
+                    ));
+                }
+                return;
+            }
             let summary = (!multi).then(|| self.series.get(rows, &current));
             ui.horizontal(|ui| {
                 if let Some(series) = summary {
@@ -599,7 +869,7 @@ impl App {
                     );
                 }
                 if multi || narrow {
-                    small(ui, c, format!("虚线 {} ms", self.cfg.monitor.max_latency));
+                    small(ui, c, format!("阈值 {} ms", self.cfg.monitor.max_latency));
                 }
                 if multi {
                     small(ui, c, "× 失败   竖线 切换");
@@ -618,24 +888,25 @@ impl App {
             });
         });
     }
-    fn health(&mut self, ui: &mut Ui) {
+    fn health(&mut self, ui: &mut Ui, ranking: &[String]) {
         let c = self.c;
         let colors = [
-            c.border,
-            c.muted.gamma_multiply(0.58),
+            c.ok,
+            c.ok.lerp_to_gamma(c.surface, 0.52),
             c.warn,
             c.bad,
             c.soft,
         ];
-        c.card().show(ui,|ui|{
+        Frame::new().show(ui,|ui|{
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui|{
-                heading(ui,c,2,"节点健康度");
+                if ui.add(Button::new(RichText::new("稳定性排名").font(font(17.))).frame(false)).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("打开排名与延迟分布").clicked() { self.report=Report::Ranking; }
+                small(ui,c,"›");
                 for (i,s) in ["达标且 ≤250 ms","其他达标","超限","失败","缺测"].iter().enumerate(){
                     dot(ui,colors[i]);small(ui,c,*s);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                    if segment(ui,c,"全部对比",false){self.hidden.clear();self.reset_plot=true;}
+                    if ui.add(Button::new(RichText::new("采样覆盖与快速复核  ›").color(c.accent)).frame(false)).clicked(){self.report=Report::Samples;}
                 });
             });
             let rows=self.visible();
@@ -644,28 +915,20 @@ impl App {
             let mut first=None;let mut last=None;
             ui.spacing_mut().item_spacing.y=0.;
             let area=ui.available_width();
-            let left=(area*0.24).max(186.);
-            let right=area-270.;
-            let (top,_)=ui.allocate_exact_size(vec2(area,34.),Sense::hover());
-            let p=ui.painter();
-            p.rect_filled(top,6,c.soft);
-            for (x,label) in [(10.,"节点"),(left-18.,"最新 (ms)"),(left,"按采样顺序排列"),(area-192.,"P95 (ms)"),(area-116.,"失败"),(area-14.,"达标率")]{
-                text(p,top.left()+x,top.center().y,if x==10.||x==left{Align2::LEFT_CENTER}else{Align2::RIGHT_CENTER},label,12.,c.muted);
-            }
-            for n in self.cfg.names(){
-                let (r,res)=ui.allocate_exact_size(vec2(area,44.),Sense::click());
+            let left=(area*0.305).max(255.);
+            let right=area-8.;
+            for n in ranking{
+                let (r,res)=ui.allocate_exact_size(vec2(area,39.),Sense::click());
                 let series=self.series.get(rows,n);
                 let stat=&series.stats;
                 let matrix=&series.blocks;
                 let p=ui.painter();let y=r.center().y;
-                if res.hovered()||res.has_focus()||n==&self.state.current{p.rect_filled(r,6,c.tint);}
+                if res.hovered()||res.has_focus(){p.rect_filled(r,6,c.soft);}
                 let l=r.left();
-                p.circle_filled(pos2(l+12.,y),4.,if n==&self.state.current{c.blue}else{c.muted});
-                clipped(p,Rect::from_min_max(pos2(l+25.,r.top()),pos2(l+left-89.,r.bottom())),n,if n==&self.state.current{c.blue}else{c.text});
-                let ms=series.last;
-                let val=match ms{None=>"—".into(),Some((0,_))=>"失败".into(),Some((v,_))=>v.to_string()};
-                label_at(p,pos2(l+left-18.,y),Align2::RIGHT_CENTER,val,14.,match ms{Some((0,_))=>c.bad,Some((v,limit)) if v>limit=>c.warn,_=>c.text});
-                for (x,v) in [(area-192.,readable(stat.p95)),(area-116.,(stat.count-stat.ok).to_string()),(area-14.,rate(stat.good,stat.count))]{text(p,l+x,y,Align2::RIGHT_CENTER,v,13.5,c.text);}
+                clipped(p,r.with_min_x(l+5.).with_max_x(l+left-154.),n,c.text);
+                label_at(p,pos2(l+left-94.,y),Align2::RIGHT_CENTER,rate(stat.good,stat.count),14.,c.text);
+                let p95=if stat.ok>0 {format!("{} ms",stat.p95)}else{"—".into()};
+                text(p,l+left-14.,y,Align2::RIGHT_CENTER,p95,13.,c.muted);
                 let w=(right-left)/matrix.len().max(1) as f32;
                 for (i,b) in matrix.iter().enumerate(){
                     let x=l+left+i as f32*w;
@@ -682,7 +945,9 @@ impl App {
                     if i>=0. && let Some(b)=matrix.get(i as usize){
                         p.rect_stroke(Rect::from_min_size(pos2(l+left+i*w,y-11.),vec2(w,22.)),1,(1.,c.text),StrokeKind::Outside);
                         res.clone().on_hover_text(format!("{}   {} – {}\n{} 次采样    超限 {} 次    失败 {} 次\n最高响应 {}    单击此行单独查看",n,dt(b.from,"%m-%d %H:%M:%S"),dt(b.to,"%m-%d %H:%M:%S"),b.count,b.over,b.failed,b.peak.map_or("—".into(),|v|format!("{v} ms"))));
-                    }else{res.clone().on_hover_text(format!("{n}  ·  单击查看单条曲线"));}
+                    }else{
+                        let value=series.last.map_or("—".into(),|(v,_)| if v==0{"失败".into()}else{format!("{v} ms")});
+                        res.clone().on_hover_text(format!("{n}   最新 {value}    失败 {} 次   ·   单击查看单条曲线",stat.count-stat.ok));}
                 }
                 if res.on_hover_cursor(CursorIcon::PointingHand).clicked(){solo=Some(n.clone());}
             }
@@ -693,42 +958,90 @@ impl App {
             if let Some(n)=solo{self.hidden=self.cfg.names().filter(|x|**x!=n).cloned().collect();self.reset_plot=true;}
         });
     }
+    pub(super) fn date_query(&mut self, ui: &mut Ui) {
+        let c = self.c;
+        ui.spacing_mut().interact_size.y = 34.;
+        ui.add(
+            TextEdit::singleline(&mut self.date1)
+                .margin(Margin::symmetric(9, 8))
+                .desired_width(96.),
+        );
+        ui.label("至");
+        ui.add(
+            TextEdit::singleline(&mut self.date2)
+                .margin(Margin::symmetric(9, 8))
+                .desired_width(96.),
+        );
+        if button(ui, c, "查询", false) {
+            let stamp = |x: &str| {
+                NaiveDate::parse_from_str(x, "%Y-%m-%d")
+                    .ok()?
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|v| Local.from_local_datetime(&v).earliest())
+                    .map(|d| d.timestamp())
+            };
+            match (stamp(&self.date1), stamp(&self.date2)) {
+                (Some(a), Some(b)) if b >= a && b - a < 31 * 86400 => {
+                    self.custom = Some((a, b + 86399));
+                    self.span();
+                }
+                _ => self.notify("请输入 YYYY-MM-DD 格式，范围 1 至 31 天", false),
+            }
+        }
+    }
+    fn export_button(&mut self, ui: &mut Ui) {
+        if button(ui, self.c, "导出 CSV", true) {
+            match data::export(&self.home.data, self.visible()) {
+                Ok(path) => launch(path.parent().unwrap()),
+                Err(e) => self.notify(e.to_string(), false),
+            }
+        }
+    }
     pub fn analytics(&mut self, ui: &mut Ui) {
         let c = self.c;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
-            if ranges(ui, c, &mut self.range, self.custom.is_some()) {
-                self.custom = None;
-                self.span();
-            }
-            ui.add_space(5.);
-            small(ui, c, "日期");
-            ui.add(TextEdit::singleline(&mut self.date1).desired_width(96.));
-            ui.label("至");
-            ui.add(TextEdit::singleline(&mut self.date2).desired_width(96.));
-            if button(ui, c, "查询", false) {
-                let stamp = |x: &str| {
-                    NaiveDate::parse_from_str(x, "%Y-%m-%d")
-                        .ok()?
-                        .and_hms_opt(0, 0, 0)
-                        .and_then(|v| Local.from_local_datetime(&v).earliest())
-                        .map(|d| d.timestamp())
-                };
-                match (stamp(&self.date1), stamp(&self.date2)) {
-                    (Some(a), Some(b)) if b >= a && b - a < 31 * 86400 => {
-                        self.custom = Some((a, b + 86399));
-                        self.span();
+        if self.report != Report::Main {
+            let report = self.report;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if report == Report::Ranking {
+                        "稳定性排名"
+                    } else {
+                        "采样与复核"
+                    })
+                    .font(font(22.)),
+                );
+                let (a, b) = self.window();
+                small(
+                    ui,
+                    c,
+                    format!("{} – {}", dt(a, "%m/%d %H:%M"), dt(b, "%m/%d %H:%M")),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.export_button(ui);
+                    if button(ui, c, "返回分析", false) {
+                        self.report = Report::Main;
                     }
-                    _ => self.notify("请输入 YYYY-MM-DD 格式，范围 1 至 31 天", false),
-                }
+                });
+            });
+            ui.add_space(12.);
+            if report == Report::Samples {
+                self.samples(ui);
+                return;
             }
-            if button(ui, c, "导出 CSV", false) {
-                match data::export(&self.home.data, self.visible()) {
-                    Ok(path) => launch(path.parent().unwrap()),
-                    Err(e) => self.notify(e.to_string(), false),
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("历史分析").font(font(22.)));
+                ui.add_space((ui.available_width() - 480.).max(0.));
+                self.date_query(ui);
+                self.export_button(ui);
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ranges(ui, c, &mut self.range, self.custom.is_some()) {
+                    self.custom = None;
+                    self.span();
                 }
-            }
-        });
+            });
+        }
         let mut ranking: Vec<_> = self.cfg.names().cloned().collect();
         let rows = self.visible();
         let mut count = 0;
@@ -749,46 +1062,81 @@ impl App {
                 .then_with(|| (a.ok == 0).cmp(&(b.ok == 0)))
                 .then_with(|| a.p95.cmp(&b.p95))
         });
-        ui.horizontal_wrapped(|ui| {
-            small(ui, c, "所选时段");
-            tag(ui, c, &format!("常规 {count} 次"), c.blue);
-            tag(
-                ui,
-                c,
-                &format!("达标 {}", rate(good, count)),
-                if count > 0 { c.ok } else { c.muted },
-            );
-            tag(
-                ui,
-                c,
-                &format!("失败 {failed} 次"),
-                if failed > 0 { c.bad } else { c.muted },
-            );
-            if good > 0
-                && let Some(first) = ranking.first()
-            {
-                small(ui, c, "达标率最高");
-
-                ui.add(Label::new(first).truncate()).on_hover_text(first);
+        if self.report == Report::Ranking {
+            self.ranking(ui, &ranking);
+            return;
+        }
+        let width = (ui.available_width() - ui.spacing().item_spacing.x * 3.) / 4.;
+        ui.horizontal_top(|ui| {
+            for (label, value, color) in [
+                ("常规采样", count.to_string(), c.text),
+                (
+                    "时段达标率",
+                    rate(good, count),
+                    if count > 0 { c.ok } else { c.muted },
+                ),
+                (
+                    "失败次数",
+                    failed.to_string(),
+                    if failed > 0 { c.bad } else { c.text },
+                ),
+                ("监测节点", ranking.len().to_string(), c.text),
+            ] {
+                ui.allocate_ui_with_layout(vec2(width, 53.), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 1.;
+                    small(ui, c, label);
+                    ui.label(
+                        RichText::new(value)
+                            .font(digits(self.tray_options.digits, 26.))
+                            .color(color),
+                    );
+                });
             }
         });
-        ui.collapsing("采样覆盖与快速复核", |ui| {
-            small(
+        self.chart(ui, true);
+        self.health(ui, &ranking);
+    }
+    fn samples(&self, ui: &mut Ui) {
+        let c = self.c;
+        let rows = self.visible();
+        title(ui, "采样明细");
+        report_row(
+            ui,
+            c,
+            &[
+                "节点",
+                "常规采样",
+                "快速复核",
+                "手动测速",
+                "缺测",
+                "断档",
+                "使用估算",
+            ],
+            true,
+        );
+        for n in self.cfg.names() {
+            let s = &self.series.get(rows, n).stats;
+            report_row(
                 ui,
                 c,
-                "主图与达标率仅使用常规采样。使用时长按连续时间戳估算，断档及末轮不补时。",
+                &[
+                    n,
+                    &s.count.to_string(),
+                    &s.rechecks.to_string(),
+                    &s.manual.to_string(),
+                    &s.missing.to_string(),
+                    &s.gaps.to_string(),
+                    &format!("{} 分钟", s.active / 60),
+                ],
+                false,
             );
-            for n in self.cfg.names() {
-                let s = &self.series.get(rows, n).stats;
-                small(
-                    ui,
-                    c,
-                    format!(
-                        "{n}    常规 {}    复核 {}    手动 {}    缺测 {}    断档 {}    使用 {} 秒",
-                        s.count, s.rechecks, s.manual, s.missing, s.gaps, s.active
-                    ),
-                );
-            }
+        }
+        small(ui, c, "使用时长按连续时间戳估算，断档及末轮不补时。");
+        ui.add_space(20.);
+        self.period_quality(ui);
+        if rows.iter().any(|r| !r.check.is_empty()) {
+            title(ui, "最近复核");
             for r in rows.iter().rev().filter(|r| !r.check.is_empty()).take(6) {
                 small(
                     ui,
@@ -802,23 +1150,20 @@ impl App {
                     ),
                 );
             }
-        });
-        self.period_quality(ui);
-        self.health(ui);
-        self.chart(ui, true);
-        c.card().show(ui, |ui| {
+        }
+    }
+    fn ranking(&self, ui: &mut Ui, ranking: &[String]) {
+        let c = self.c;
+        Frame::new().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                heading(ui, c, 6, "稳定性排名");
-                small(ui, c, "达标率优先，同率按 P95 从低到高排列  ·  延迟单位 ms");
-            });
+            ui.spacing_mut().item_spacing.y = 2.;
             let rows = self.visible();
             for (i, n) in std::iter::once(None)
                 .chain(ranking.iter().map(Some))
                 .enumerate()
             {
                 let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
+                    ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
                 if i == 0 {
                     ui.painter().rect_filled(rect, 4, c.soft);
                 }
@@ -879,11 +1224,13 @@ impl App {
                 }
             }
         });
-        c.card().show(ui,|ui|{
-       ui.set_width(ui.available_width());heading(ui,c,7,"延迟分布与小时达标率");
+        ui.add_space(22.);
+        Frame::new().show(ui,|ui|{
+       ui.set_width(ui.available_width());
+       ui.horizontal(|ui|{title(ui,"延迟分布");ui.add_space(ui.available_width()*0.355);title(ui,"小时达标率");});
        small(ui,c,"左侧分布  ·  ≤250 / ≤500 / ≤1000 / >1000 / 失败     右侧按本地小时聚合  ·  深色表示达标率高");
        let rows=self.visible();
-       for n in self.cfg.names(){
+       for n in ranking{
           let s=&self.series.get(rows,n).stats;
           let hours=&s.hours;
           ui.horizontal(|ui|{
@@ -892,7 +1239,7 @@ impl App {
              let mut left=r.left();
              for (i,v) in s.bins.iter().enumerate(){
                  let w=r.width()*(*v as f32/s.count.max(1) as f32);
-                 if w>0.{ui.painter().rect_filled(Rect::from_min_size(pos2(left,r.top()),vec2(w,r.height())),1,[c.border,c.muted,c.text,c.warn,c.bad][i]);}
+                 if w>0.{ui.painter().rect_filled(Rect::from_min_size(pos2(left,r.top()),vec2(w,r.height())),1,[c.ok,c.ok.lerp_to_gamma(c.surface,0.52),c.warn.gamma_multiply(0.66),c.warn,c.bad][i]);}
                  left+=w;
              }
              resp.on_hover_text(format!("≤250 ms   {}\n251–500   {}\n501–1000   {}\n>1000   {}\n失败   {}",s.bins[0],s.bins[1],s.bins[2],s.bins[3],s.bins[4]));
@@ -900,9 +1247,9 @@ impl App {
              ui.spacing_mut().item_spacing.x=2.;let w=ui.available_width()/24.-2.;
              for (h,(cnt,g)) in hours.iter().copied().enumerate(){
                 let (r,resp)=ui.allocate_exact_size(vec2(w,22.),Sense::hover());
-                let fill=if cnt==0{c.soft}else{c.muted.gamma_multiply(0.08+0.92*g as f32/cnt as f32)};
+                let fill=if cnt==0{c.soft}else{c.ok.gamma_multiply(0.08+0.92*g as f32/cnt as f32)};
                 ui.painter().rect_filled(r,3,fill);
-                if h%3==0{text(ui.painter(),r.center().x,r.center().y,Align2::CENTER_CENTER,h,11.,if cnt>0&&g*10>=cnt*7&&!self.dark{Color32::WHITE}else{c.text});}
+                if h%3==0{text(ui.painter(),r.center().x,r.center().y,Align2::CENTER_CENTER,h,11.,if cnt>0&&g*10>=cnt*7{if self.dark{c.bg}else{Color32::WHITE}}else{c.text});}
                 resp.on_hover_text(format!("{h:02} 时  ·  {} 次  ·  达标 {}",cnt,rate(g,cnt)));
              }
           });
@@ -913,6 +1260,32 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rounded_curves_pass_through_measurements_without_overshoot() {
+        let points = [
+            pos2(0., 4.),
+            pos2(9., 22.),
+            pos2(26., 5.),
+            pos2(47., 5.),
+            pos2(49., 3.),
+            pos2(52., 8.),
+            pos2(80., 21.),
+        ];
+        let curve = smooth_path(&points);
+        assert!(curve.len() > points.len());
+        assert!(points.iter().all(|p| curve.contains(p)));
+        for pair in points.windows(2) {
+            let bounds = Rect::from_two_pos(pair[0], pair[1]);
+            assert!(
+                curve
+                    .iter()
+                    .filter(|p| bounds.x_range().contains(p.x))
+                    .all(|&p| bounds.contains(p))
+            );
+        }
+        assert_eq!(smooth_path(&points[..1]), points[..1]);
+        assert!(smooth_path(&[]).is_empty());
+    }
     #[test]
     fn series_preserves_failed_slow_missing() {
         let c = config::defaults();

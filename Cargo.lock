@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "clash-node-watch"
-version = "3.6.0"
+version = "3.6.2"
 dependencies = [
  "anyhow",
  "chrono",

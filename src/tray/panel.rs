@@ -22,10 +22,17 @@ pub const PRESS: u32 = WM_APP + 58;
 pub const REPOSITION: u32 = WM_APP + 59;
 pub const DISMISS: u32 = WM_APP + 60;
 pub const LEAVE: u32 = WM_APP + 61;
+pub(super) const MOTION_TIMER: usize = 2;
+#[derive(PartialEq, Eq)]
+struct Scene {
+    mode: Mode,
+    page: usize,
+    theme_id: u8,
+}
 const WIDTH: f32 = 392.;
-const HEADER: f32 = 176.;
-const ROW: f32 = 40.;
-const FOOT: f32 = 111.;
+const HEADER: f32 = 208.;
+const ROW: f32 = 56.;
+const FOOT: f32 = 144.;
 const GROUP: f32 = 27.;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Mode {
@@ -33,6 +40,7 @@ enum Mode {
     List,
     Tools,
     Locks,
+    Appearance,
     Quit,
     Detail {
         from: String,
@@ -61,6 +69,8 @@ pub enum Action {
     Measure,
     Lock(bool),
     LockMenu,
+    Appearance,
+    Theme(u8),
     LockFor(u32),
     Pause(bool),
     Node(String),
@@ -128,14 +138,12 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         0
     }
 }
-fn theme(home: &Path, p: &Preferences) -> bool {
-    if p.theme != 0 {
-        return p.theme == 2;
+fn theme(home: &Path, p: &Preferences) -> u8 {
+    match p.mini_choice(p.desktop_choice(home)) {
+        4 if icons::dark_theme("AppsUseLightTheme").unwrap_or(false) => 2,
+        4 => 3,
+        id => id,
     }
-    if home.join("system.theme").is_file() {
-        return icons::dark_theme("AppsUseLightTheme").unwrap_or(false);
-    }
-    home.join("dark.theme").is_file()
 }
 fn icon_rect(owner: HWND) -> Option<RECT> {
     let ident = NOTIFYICONIDENTIFIER {
@@ -198,7 +206,7 @@ pub struct Panel {
     scale: f32,
     cap: usize,
     page: usize,
-    dark: bool,
+    theme_id: u8,
     areas: Vec<(BoxF, Action)>,
     hover: Option<Action>,
     cursor: Option<i32>,
@@ -209,6 +217,9 @@ pub struct Panel {
     message: Option<(String, bool, i64)>,
     dismissed: Option<Instant>,
     last_tick: i64,
+    scene: Option<Scene>,
+    animation: Option<Instant>,
+    motion: u8,
 }
 impl Panel {
     pub fn new(owner: HWND) -> Result<Self> {
@@ -255,7 +266,7 @@ impl Panel {
             scale: 1.,
             cap: 4,
             page: 0,
-            dark: false,
+            theme_id: 3,
             areas: Vec::new(),
             hover: None,
             cursor: None,
@@ -266,7 +277,39 @@ impl Panel {
             message: None,
             dismissed: None,
             last_tick: 0,
+            scene: None,
+            animation: None,
+            motion: 0,
         })
+    }
+    fn stop_motion(&mut self) {
+        if self.animation.take().is_some() {
+            unsafe {
+                KillTimer(self.owner, MOTION_TIMER);
+            }
+        }
+    }
+    fn transition(&mut self) -> f32 {
+        let scene = Scene {
+            mode: self.mode.clone(),
+            page: self.page,
+            theme_id: self.theme_id,
+        };
+        if self.scene.as_ref() != Some(&scene) {
+            self.scene = Some(scene);
+            if self.motion > 0 && unsafe { SetTimer(self.owner, MOTION_TIMER, 16, None) } != 0 {
+                self.animation = Some(Instant::now());
+            }
+        }
+        if let Some(start) = self.animation {
+            let duration = if self.motion == 2 { 0.3 } else { 0.145 };
+            let t = start.elapsed().as_secs_f32() / duration;
+            if t < 1. && self.motion > 0 {
+                return 1. - (1. - t).powi(3);
+            }
+            self.stop_motion();
+        }
+        1.
     }
     pub fn shown(&self) -> bool {
         self.canvas.is_some()
@@ -296,6 +339,8 @@ impl Panel {
                 self.dismissed = Some(Instant::now());
             }
         }
+        self.stop_motion();
+        self.scene = None;
         self.canvas = None;
         self.mode = Mode::List;
         self.message = None;
@@ -326,7 +371,8 @@ impl Panel {
         {
             return Ok(());
         }
-        self.dark = theme(home, p);
+        self.theme_id = theme(home, p);
+        self.motion = p.motion_level();
         self.page = 0;
         self.fit(s, false)
     }
@@ -366,6 +412,8 @@ impl Panel {
                     (mi.rcWork.bottom - h as i32).max(mi.rcWork.top),
                 );
             }
+            self.stop_motion();
+            self.scene = None;
             self.canvas = None;
             self.pressed = None;
             self.hover = None;
@@ -404,7 +452,8 @@ impl Panel {
             return false;
         }
         self.last_tick = now();
-        self.dark = theme(home, p);
+        self.theme_id = theme(home, p);
+        self.motion = p.motion_level();
         if self.keyboard {
             return true;
         }
@@ -425,6 +474,11 @@ impl Panel {
     }
     fn height(&self) -> f32 {
         HEADER + FOOT + GROUP * 2. + self.cap as f32 * ROW
+    }
+    pub fn refresh_palette(&mut self, home: &Path, options: &Preferences) {
+        self.theme_id = theme(home, options);
+        self.hover = None;
+        self.pressed = None;
     }
     pub fn message(&mut self, msg: String, ok: bool) {
         self.message = Some((msg, ok, now() + 5));
@@ -520,9 +574,14 @@ impl Panel {
         self.cursor = None;
         let v = &s.snapshot;
         let cmd = match a {
-            Action::Cancel | Action::More | Action::AskExit | Action::LockMenu => {
+            Action::Cancel
+            | Action::More
+            | Action::AskExit
+            | Action::LockMenu
+            | Action::Appearance => {
                 self.mode = match a {
                     Action::LockMenu => Mode::Locks,
+                    Action::Appearance => Mode::Appearance,
                     Action::More => Mode::Tools,
                     Action::AskExit => Mode::Quit,
                     _ if self.mode == Mode::Quit => Mode::Tools,
@@ -602,6 +661,8 @@ impl Panel {
 }
 impl Drop for Panel {
     fn drop(&mut self) {
+        self.stop_motion();
+        self.scene = None;
         self.canvas = None;
         unsafe {
             DestroyWindow(self.hwnd);
@@ -611,6 +672,82 @@ impl Drop for Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_mini_renders_themes_and_states() {
+        let mut state = super::super::tests::state();
+        let mut panel = Panel::new(null_mut()).unwrap();
+        for cap in [3, 4, 6] {
+            panel.cap = cap;
+            for theme in 1..=3 {
+                panel.theme_id = theme;
+                let opts = Preferences {
+                    theme,
+                    digits: theme - 1,
+                    ..Default::default()
+                };
+                panel.canvas =
+                    Some(Canvas::new(panel.hwnd, WIDTH as u32, panel.height() as u32, 1.).unwrap());
+                for mode in [
+                    Mode::List,
+                    Mode::Appearance,
+                    Mode::Tools,
+                    Mode::Detail {
+                        from: "美国 2".into(),
+                        to: "美国 1".into(),
+                    },
+                    Mode::Locks,
+                    Mode::Quit,
+                ] {
+                    panel.mode = mode;
+                    panel.draw(&opts, &state, false);
+                    assert_eq!(unsafe { IsWindowVisible(panel.hwnd) }, 0);
+                    assert!(panel.canvas.is_some());
+                    assert!(panel.areas.iter().any(|(_, a)| *a == Action::Close));
+                    for ([x, y, w, h], action) in &panel.areas {
+                        assert!(
+                            *x >= 0.
+                                && *y >= 0.
+                                && *w > 0.
+                                && *h > 0.
+                                && x + w <= WIDTH
+                                && y + h <= panel.height(),
+                            "out of bounds: {action:?} in {:?}",
+                            panel.mode
+                        );
+                    }
+                    if panel.mode == Mode::List {
+                        assert!(panel.areas.iter().any(|(_, a)| *a == Action::Appearance));
+                        state.snapshot.paused = true;
+                        panel.draw(&opts, &state, false);
+                        assert!(panel.areas.iter().any(|(_, a)| *a == Action::Pause(false)));
+                        assert!(!panel.areas.iter().any(|(_, a)| *a == Action::LockMenu));
+                        state.snapshot.paused = false;
+                    }
+                    if panel.mode == Mode::Appearance {
+                        panel.hover = None;
+                        let target = Action::Theme(theme);
+                        for _ in 0..panel.areas.len() {
+                            panel.input(KEY, 9, 0);
+                            if panel.hover.as_ref() == Some(&target) {
+                                break;
+                            }
+                        }
+                        assert_eq!(panel.input(KEY, 13, 0), Some(target));
+                        assert_eq!(panel.input(KEY, 27, 0), Some(Action::Cancel));
+                        panel.hover = None;
+                        assert_eq!(
+                            panel
+                                .areas
+                                .iter()
+                                .filter(|(_, a)| matches!(a, Action::Theme(_)))
+                                .count(),
+                            4
+                        );
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn stays_in_work_area_on_either_monitor() {
         for (left, top, w, h, scale) in [

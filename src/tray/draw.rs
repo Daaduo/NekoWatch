@@ -66,10 +66,12 @@ pub const LEFT: u32 = DWRITE_TEXT_ALIGNMENT_LEADING;
 pub const RIGHT: u32 = DWRITE_TEXT_ALIGNMENT_TRAILING;
 pub const CENTER: u32 = DWRITE_TEXT_ALIGNMENT_CENTER;
 pub struct Canvas {
-    mark: Object<ID2D1Bitmap>,
+    factory: Object<ID2D1Factory>,
+    marks: Vec<Object<ID2D1Bitmap>>,
     brush: Object<ID2D1SolidColorBrush>,
     target: Object<ID2D1HwndRenderTarget>,
-    fonts: HashMap<(u32, bool, u32), Object<IDWriteTextFormat>>,
+    pub digits: u8,
+    fonts: HashMap<(u32, bool, u32, u8), Object<IDWriteTextFormat>>,
     writer: Object<IDWriteFactory>,
 }
 impl Canvas {
@@ -110,39 +112,45 @@ impl Canvas {
                 target.CreateSolidColorBrush(&ink(0), null(), ptr)
             })?;
             // A Direct2D bitmap belongs to its render target. Upload only on creation.
-            use clash_node_watch::icon::{LOGO, SIDE};
-            let mut bgra = LOGO.clone();
-            for pixel in bgra.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-                let alpha = u16::from(pixel[3]);
-                for channel in &mut pixel[..3] {
-                    *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            use clash_node_watch::icon::{SIDE, panel_mark};
+            let mut marks = Vec::with_capacity(3);
+            for theme in 1..=3 {
+                let mut bgra = panel_mark(theme);
+                for pixel in bgra.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                    let alpha = u16::from(pixel[3]);
+                    for channel in &mut pixel[..3] {
+                        *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+                    }
                 }
-            }
-            let bitmap = D2D1_BITMAP_PROPERTIES {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.,
-                dpiY: 96.,
-            };
-            let mark = Object::make(|ptr| {
-                target.CreateBitmap(
-                    D2D1_SIZE_U {
-                        width: SIDE,
-                        height: SIDE,
+                let bitmap = D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                     },
-                    bgra.as_ptr().cast(),
-                    SIDE * 4,
-                    &bitmap,
-                    ptr,
-                )
-            })?;
+                    dpiX: 96.,
+                    dpiY: 96.,
+                };
+                let mark = Object::make(|ptr| {
+                    target.CreateBitmap(
+                        D2D1_SIZE_U {
+                            width: SIDE,
+                            height: SIDE,
+                        },
+                        bgra.as_ptr().cast(),
+                        SIDE * 4,
+                        &bitmap,
+                        ptr,
+                    )
+                })?;
+                marks.push(mark);
+            }
             Ok(Self {
-                mark,
+                factory,
+                marks,
                 brush,
                 target,
+                digits: 0,
                 fonts: HashMap::new(),
                 writer,
             })
@@ -154,13 +162,72 @@ impl Canvas {
             self.target.Clear(&ink(c));
         }
     }
+    // Each continuous run closes on the baseline. Missing and failed
+    // samples must leave holes in both the trace and its translucent fill.
+    pub fn shade_trace(
+        &self,
+        runs: &[Vec<(f32, f32)>],
+        top: f32,
+        bottom: f32,
+        color: u32,
+    ) -> Result<()> {
+        unsafe {
+            let path =
+                Object::<ID2D1PathGeometry>::make(|ptr| self.factory.CreatePathGeometry(ptr))?;
+            let sink = Object::<ID2D1GeometrySink>::make(|ptr| path.Open(ptr))?;
+            for line in runs.iter().filter(|line| line.len() >= 2) {
+                sink.BeginFigure(point(line[0].0, line[0].1), D2D1_FIGURE_BEGIN_FILLED);
+                for &p in &line[1..] {
+                    sink.AddLine(point(p.0, p.1));
+                }
+                sink.AddLine(point(line[line.len() - 1].0, bottom));
+                sink.AddLine(point(line[0].0, bottom));
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+            ensure!(sink.Close() >= 0, "绘制趋势区域失败");
+            let stops = [(0., 0.22), (1., 0.)].map(|(position, a)| D2D1_GRADIENT_STOP {
+                position,
+                color: D2D1_COLOR_F { a, ..ink(color) },
+            });
+            let stop_list = Object::<ID2D1GradientStopCollection>::make(|p| {
+                self.target.CreateGradientStopCollection(
+                    stops.as_ptr(),
+                    2,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    p,
+                )
+            })?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: point(0., top),
+                endPoint: point(0., bottom),
+            };
+            let brush = Object::<ID2D1LinearGradientBrush>::make(|p| {
+                self.target
+                    .CreateLinearGradientBrush(&props, null(), stop_list.0, p)
+            })?;
+            self.target
+                .FillGeometry(path.0.cast(), brush.0.cast(), null_mut());
+        }
+        Ok(())
+    }
+    pub fn wash(&self, r: BoxF, color: u32, opacity: f32) {
+        // Restore the shared brush before drawing the next element.
+        unsafe {
+            self.brush.SetOpacity(opacity.clamp(0., 1.));
+        }
+        self.fill(r, 9., color);
+        unsafe {
+            self.brush.SetOpacity(1.);
+        }
+    }
     pub fn finish(&self) -> bool {
         unsafe { self.target.EndDraw(null_mut(), null_mut()) >= 0 }
     }
-    pub fn logo(&self, r: BoxF) {
+    pub fn logo(&self, r: BoxF, theme: u8) {
         unsafe {
             self.target.DrawBitmap(
-                self.mark.0,
+                self.marks[usize::from(theme.clamp(1, 3)) - 1].0,
                 &rect(r),
                 1.,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
@@ -228,11 +295,22 @@ impl Canvas {
             return;
         }
         unsafe {
-            let key = (size, bold, align);
+            let face = if bold && size >= 20 && s.starts_with(|c: char| c.is_ascii_digit()) {
+                self.digits.min(2) + 1
+            } else {
+                0
+            };
+            let key = (size, bold, align, face);
             if let std::collections::hash_map::Entry::Vacant(e) = self.fonts.entry(key) {
                 let Ok(format) = Object::<IDWriteTextFormat>::make(|ptr| {
                     self.writer.CreateTextFormat(
-                        wide("Microsoft YaHei UI").as_ptr(),
+                        wide(match face {
+                            1 => "Georgia",
+                            2 => "Segoe UI",
+                            3 => "Consolas",
+                            _ => "Microsoft YaHei UI",
+                        })
+                        .as_ptr(),
                         null_mut(),
                         if bold {
                             DWRITE_FONT_WEIGHT_BOLD

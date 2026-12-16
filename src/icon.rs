@@ -5,6 +5,20 @@ pub const SIDE: u32 = 64;
 pub static LOGO: LazyLock<Vec<u8>> =
     LazyLock::new(|| decode(include_bytes!("../assets/brand/app/NekoWatch-64.png"), SIDE));
 
+/// Keep the white eyes and coverage of the embedded mark. Only recolor the
+/// in-app branding, leaving Windows and taskbar icons independent.
+pub fn panel_mark(theme: u8) -> Vec<u8> {
+    let mut rgba = LOGO.clone();
+    let c = crate::display::Palette::theme(theme).accent.to_be_bytes();
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let mix = (i32::from(px[1]) - 84).clamp(0, 171);
+        for (ch, tone) in px[..3].iter_mut().zip(&c[1..]) {
+            *ch = ((i32::from(*tone) * (171 - mix) + 255 * mix) / 171) as u8;
+        }
+    }
+    rgba
+}
+
 pub const WINDOW_SIDE: u32 = 256;
 pub fn window_rgba() -> Vec<u8> {
     decode(

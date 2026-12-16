@@ -1,5 +1,5 @@
 NekoWatch - Third-party notices
-Cargo.lock SHA256 ADA7881CD9D4A422017ABBE2E722C64F2A292F7535B2B930C5B4CF866884AEA7
+Cargo.lock SHA256 C613091D30ECEC15029EF2BC50CCFB3D9FA047AFFAA4687550D315488FECB4F4
 Cargo target: x86_64-pc-windows-gnu. Includes build dependencies and alternative license texts.
 The licenses below apply to the respective third-party components.
 For the NekoWatch source and original artwork see LICENSE (GPL-3.0-only).

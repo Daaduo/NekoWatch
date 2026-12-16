@@ -174,6 +174,9 @@ struct App {
     wizard: Option<setup::Wizard>,
     c: Colors,
     dark: bool,
+    theme_id: u8,
+    prefs_sync: i64,
+    settings_page: usize,
     page: usize,
     focus: Option<String>,
     compare: bool,
@@ -217,14 +220,33 @@ struct App {
     shot: usize,
     frames: usize,
     node_detail: Option<String>,
+    report: Report,
+    detail_query: String,
     period: usize,
     conflict: bool,
     reset_plot: bool,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+enum Report {
+    #[default]
+    Main,
+    Ranking,
+    Samples,
+    Outcomes,
+    Week,
+    Simulation,
+    Advanced,
+}
 impl App {
     fn new(ctx: &Context, home: Paths, capture: bool, preview: bool) -> Self {
         fonts(ctx);
-        let follow_system = !capture && home.data.join("system.theme").is_file();
+        let tray_options = if capture {
+            clash_node_watch::display::Preferences::default()
+        } else {
+            clash_node_watch::display::Preferences::load(&home.data)
+        };
+        let selected = tray_options.desktop_choice(&home.data);
+        let follow_system = !capture && selected == 4;
         let dense = !capture && home.data.join("compact.ui").is_file();
         let scale_percent = if capture {
             100
@@ -238,22 +260,32 @@ impl App {
         let dark = if follow_system {
             ctx.system_theme() == Some(Theme::Dark)
         } else {
-            !capture && home.data.join("dark.theme").exists()
+            !capture && selected == 2
         };
-        let c = Colors::get(dark);
+        let theme_id = if dark {
+            2
+        } else if !capture && selected == 1 {
+            1
+        } else {
+            3
+        };
+        let c = Colors::get(theme_id);
         c.apply(ctx, dark);
         let cfg = Config::load(&home.data).unwrap_or_else(|_| config::defaults());
         let (tx, rx) = data::connect(home.clone(), ctx.clone(), preview);
-        use clash_node_watch::icon::{LOGO, SIDE};
+        use clash_node_watch::icon::{SIDE, panel_mark};
         let logo = ctx.load_texture(
             "NekoWatch",
-            ColorImage::from_rgba_unmultiplied([SIDE as usize; 2], &LOGO),
+            ColorImage::from_rgba_unmultiplied([SIDE as usize; 2], &panel_mark(theme_id)),
             TextureOptions::LINEAR,
         );
         Self {
             updater: update::Updater::new(&home, capture || preview),
             logo,
-            tray_options: clash_node_watch::display::Preferences::load(&home.data),
+            tray_options,
+            theme_id,
+            settings_page: 1,
+            prefs_sync: 0,
             home,
             wizard: None,
             c,
@@ -300,6 +332,8 @@ impl App {
             shot: 0,
             frames: 0,
             node_detail: None,
+            report: Report::Main,
+            detail_query: String::new(),
             period: 0,
             conflict: false,
             reset_plot: false,
@@ -342,6 +376,9 @@ impl App {
                             }
                             self.cfg = *c;
                             self.sim = None;
+                            if self.report == Report::Simulation {
+                                self.report = Report::Main;
+                            }
                         }
                     } else {
                         self.problem = "配置无法读取，请在系统设置中检查运行配置".into();
@@ -380,9 +417,21 @@ impl App {
         })
     }
     fn screen(&mut self, page: usize) {
+        self.report = Report::Main;
+        self.detail_query.clear();
         if self.page != page {
             self.page = page;
-            if page == 2 {
+            if page != 1 {
+                self.node_detail = None;
+            }
+            if page != 3 {
+                self.selected = None;
+            }
+            // Show all lines for small rosters. Keep large rosters readable
+            // by starting with the active and recommended nodes.
+            if page == 2 && self.cfg.names().count() <= 4 {
+                self.hidden.clear();
+            } else if page == 2 {
                 let alt = self
                     .cfg
                     .names()
@@ -424,23 +473,33 @@ impl App {
             self.notify(format!("无法保存外观设置 · {e}"), false);
         }
     }
-    fn change_theme(&mut self, ctx: &Context, dark: bool) {
-        self.dark = dark;
-        self.c = Colors::get(dark);
-        self.c.apply(ctx, dark);
-        if !self.follow_system {
-            self.set_option("dark.theme", dark.then_some("dark"));
-        }
+    fn apply_theme(&mut self, ctx: &Context, id: u8) {
+        use clash_node_watch::icon::{SIDE, panel_mark};
+        self.logo.set(
+            ColorImage::from_rgba_unmultiplied([SIDE as usize; 2], &panel_mark(id)),
+            TextureOptions::LINEAR,
+        );
+        self.theme_id = id;
+        self.dark = id == 2;
+        self.c = Colors::get(id);
+        self.c.apply(ctx, self.dark);
+        ctx.request_repaint();
     }
     fn preferences(&mut self, ctx: &Context) {
         if self.follow_system
             && let Some(theme) = ctx.system_theme()
             && self.dark != (theme == Theme::Dark)
         {
-            self.change_theme(ctx, theme == Theme::Dark);
+            self.apply_theme(ctx, if theme == Theme::Dark { 2 } else { 3 });
         }
         if self.capture {
             return;
+        }
+        // Mini can change its own palette while the desktop settings remain open.
+        if !self.preview && now() != self.prefs_sync {
+            self.prefs_sync = now();
+            self.tray_options.theme =
+                clash_node_watch::display::Preferences::load(&self.home.data).theme;
         }
         // Respect the minimum content size also on small screens and when moving between monitors.
         let size = ctx.screen_rect().size() * ctx.zoom_factor();
@@ -453,6 +512,7 @@ impl App {
         }
     }
     fn draft_bar(&mut self, ctx: &Context) {
+        let progress = reveal(ctx, "save-bar", self.cfg != self.draft, 0.22);
         if !matches!(self.page, 1 | 4 | 5) || self.cfg == self.draft {
             return;
         }
@@ -468,6 +528,7 @@ impl App {
                     .stroke(Stroke::new(1_f32, c.border)),
             )
             .show(ctx, |ui| {
+                ui.multiply_opacity(0.35 + 0.65 * progress);
                 ui.horizontal(|ui| {
                     let (msg, col) = if self.conflict {
                         ("配置已在外部更改，请撤销后重新编辑".to_owned(), c.warn)
@@ -490,7 +551,8 @@ impl App {
                             .add_enabled(
                                 self.connected && !self.busy && !self.conflict && check.is_ok(),
                                 Button::new(RichText::new("保存并应用").color(c.on_accent))
-                                    .fill(c.accent)
+                                    .min_size(vec2(116., 36.))
+                                    .fill(c.action())
                                     .corner_radius(7),
                             )
                             .clicked()
@@ -503,6 +565,7 @@ impl App {
                         if button(ui, c, "撤销编辑", false) {
                             self.draft = self.cfg.clone();
                             self.sim = None;
+                            self.report = Report::Main;
                             self.conflict = false;
                         }
                     });
@@ -511,10 +574,9 @@ impl App {
     }
     fn sidebar(&mut self, ctx: &Context) {
         let c = self.c;
-        let slim = ctx.screen_rect().width() < 1100.;
-        self.titlebar(ctx);
+        let slim = self.dense;
         SidePanel::left("nav")
-            .exact_width(if slim { 114. } else { 146. })
+            .exact_width(if slim { 74. } else { 84. })
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -523,13 +585,17 @@ impl App {
                     .inner_margin(Margin::symmetric(if slim { 7 } else { 9 }, 16)),
             )
             .show(ctx, |ui| {
-                let h = 40.;
-                let r = ui.max_rect();
-                ui.painter().vline(
-                    r.right() + if slim { 6. } else { 8. },
-                    r.expand(16.).y_range(),
-                    (1., c.border),
+                let h = if self.dense { 48. } else { 64. };
+                let (mark, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::hover());
+                ui.painter().image(
+                    self.logo.id(),
+                    Rect::from_center_size(mark.center() - vec2(0., 4.), Vec2::splat(40.)),
+                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                    Color32::WHITE,
                 );
+                ui.spacing_mut().item_spacing.y = if slim { 6. } else { 11. };
+                ui.add_space(6.);
                 let names = ["总览", "节点", "分析", "记录", "策略", "设置"];
                 for (i, short) in names.iter().enumerate() {
                     if i == 4 {
@@ -542,20 +608,31 @@ impl App {
                     let p = ui.painter();
                     let on = i == self.page;
                     let color = if on { c.blue } else { c.muted };
-                    if on || res.hovered() || res.has_focus() {
-                        p.rect_filled(a, 5, if on { c.tint } else { c.soft });
+                    let t = hover_amount(ui, &res);
+                    let strength = if motion(ctx) == 0 {
+                        f32::from(on)
+                    } else {
+                        ctx.animate_bool_with_time(res.id.with("active"), on, 0.18)
+                    };
+                    if strength > 0. || t > 0. {
+                        p.rect_filled(
+                            a,
+                            14,
+                            c.nav
+                                .lerp_to_gamma(c.surface, (strength + 0.52 * t).min(1.)),
+                        );
                     }
                     if res.has_focus() {
                         p.rect_stroke(a, 5, (1., c.blue), StrokeKind::Inside);
                     }
-                    icon(p, a.left_center() + vec2(22., 0.), i, color);
+                    icon(p, a.center() - vec2(0., 11.), i, color);
                     text(
                         p,
-                        a.left() + 44.,
-                        a.center().y,
-                        Align2::LEFT_CENTER,
+                        a.center().x,
+                        a.center().y + 13.,
+                        Align2::CENTER_CENTER,
                         short,
-                        14.,
+                        13.,
                         color,
                     );
                     if matches!(i, 1 | 4 | 5) && self.draft != self.cfg {
@@ -570,39 +647,58 @@ impl App {
                     }
                 }
             });
+        self.titlebar(ctx);
     }
     fn header(&mut self, ui: &mut Ui) {
         let c = self.c;
         ui.horizontal(|ui| {
             if self.page == 0 {
-                let name = self.observed().to_owned();
-                let active = name == self.state.current;
-                let w = (ui.available_width() - if active { 398. } else { 460. }).clamp(85., 380.);
-                let galley = ui.painter().layout_no_wrap(name.clone(), font(21.), c.text);
+                let name = if self.state.current.is_empty() {
+                    "等待节点"
+                } else {
+                    &self.state.current
+                };
+                let w = (ui.available_width()
+                    - if ui.available_width() < 600. {
+                        427.
+                    } else {
+                        508.
+                    })
+                .clamp(86., 380.);
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(name.to_owned(), font(25.), c.text);
                 ui.add_sized(
                     vec2(w.min(galley.size().x + 3.), 35.),
-                    Label::new(RichText::new(&name).font(font(21.)))
+                    Label::new(RichText::new(name).font(font(25.)))
                         .truncate()
                         .halign(Align::Min),
                 )
-                .on_hover_text(&name);
-                if active {
-                    tag(
-                        ui,
-                        c,
-                        if self.stale() {
-                            "上次在用"
-                        } else {
-                            "当前在用"
-                        },
-                        c.muted,
-                    );
+                .on_hover_text(name);
+                let (status, col) = if self.state.paused {
+                    ("监测暂停", c.warn)
+                } else if !self.cfg.monitor.enabled {
+                    ("监测关闭", c.muted)
+                } else if self.stale() {
+                    ("上次在用", c.muted)
+                } else if self.state.locked {
+                    ("已锁定", c.accent)
+                } else if self.state.level > 0 {
+                    ("需关注", c.warn)
                 } else {
-                    tag(ui, c, "查看中", c.blue);
-                    if segment(ui, c, "跟随当前", false) {
-                        self.focus = None;
-                        self.reset_plot = true;
+                    ("当前在用", c.ok)
+                };
+                let t = reveal(ui.ctx(), "health", (&self.state.current, status), 0.22);
+                ui.scope(|ui| {
+                    ui.multiply_opacity(0.4 + 0.6 * t);
+                    if ui.available_width() > 527.
+                        || (ui.ctx().screen_rect().width() < 1050. && ui.available_width() > 496.)
+                    {
+                        tag(ui, c, status, col);
                     }
+                });
+                if self.busy {
+                    pending(ui, c);
                 }
             } else {
                 ui.label(RichText::new(PAGES[self.page]).font(font(20.)));
@@ -612,7 +708,7 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(self.connected && !self.busy, |ui| {
-                    if !matches!(self.page, 1 | 4 | 5) {
+                    if self.page == 0 {
                         if button(
                             ui,
                             c,
@@ -621,9 +717,39 @@ impl App {
                             } else {
                                 "立即测速"
                             },
-                            false,
+                            true,
                         ) {
                             self.submit(Request::Measure);
+                        }
+                        if !self.state.locked && self.tray_options.layout == 0 {
+                            self.timer_menu(ui);
+                        }
+                        let name = &self.state.current;
+                        let short = if name.chars().count() > 6 {
+                            format!("{}…", name.chars().take(5).collect::<String>())
+                        } else {
+                            name.clone()
+                        };
+                        let label = if self.locking {
+                            "正在锁定…".to_owned()
+                        } else if self.state.locked {
+                            "解除锁定".into()
+                        } else {
+                            format!("锁定 {short}")
+                        };
+                        let unlock = self.state.locked;
+                        if ui
+                            .add_enabled(
+                                unlock || !name.is_empty(),
+                                Button::new(label)
+                                    .min_size(vec2(112., 38.))
+                                    .fill(if unlock { c.tint } else { c.soft })
+                                    .stroke(Stroke::NONE),
+                            )
+                            .on_hover_text(format!("在用节点 {name} · 锁定至后台退出"))
+                            .clicked()
+                        {
+                            self.submit(Request::Lock(!unlock));
                         }
                         if self.cfg.monitor.enabled
                             && button(
@@ -639,34 +765,14 @@ impl App {
                         {
                             self.submit(Request::Pause(!self.state.paused));
                         }
-                        let name = &self.state.current;
-                        let short = if name.chars().count() > 12 {
-                            format!("{}…", name.chars().take(11).collect::<String>())
-                        } else {
-                            name.clone()
-                        };
-                        let label = if self.locking {
-                            "正在锁定…".to_owned()
-                        } else if self.state.locked {
-                            "解除锁定".into()
-                        } else {
-                            format!("锁定 {short}")
-                        };
-                        let unlock = self.state.locked;
-                        if ui
-                            .add_enabled(
-                                unlock || !name.is_empty(),
-                                Button::new(label).min_size(vec2(95., 34.)).fill(c.surface),
-                            )
-                            .on_hover_text(format!("在用节点 {name} · 锁定至后台退出"))
-                            .clicked()
-                        {
-                            self.submit(Request::Lock(!unlock));
-                        }
                     }
                 });
             });
         });
+        self.notice(ui);
+    }
+    fn notice(&self, ui: &mut Ui) {
+        let c = self.c;
         let notice = if self.conflict {
             Some("外部配置已变化，撤销编辑后可重新修改".to_owned())
         } else if !self.problem.is_empty() {
@@ -699,9 +805,12 @@ impl App {
                 .frame(c.card().inner_margin(22))
                 .show(ctx, |ui| {
                     ui.set_width(400.);
-                    heading(ui, c, 4, "有未保存的修改");
+                    if dialog_title(ui, c, "有未保存的修改") {
+                        self.close_draft = false;
+                    }
                     ui.label("关闭后将放弃这份草稿。后台会继续按已保存的配置运行。");
-                    ui.add_space(5.);
+                    ui.add_space(14.);
+                    rule(ui, c);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if button(ui, c, "继续编辑", true) {
                             self.close_draft = false;
@@ -719,14 +828,16 @@ impl App {
             return;
         }
         if let Some(req) = self.confirm.clone() {
-            let modal = Modal::new(Id::new("confirm"))
+            let modal = Modal::new(Id::new(("confirm", matches!(req, Request::Save { .. }))))
                 .frame(c.card().inner_margin(20))
                 .show(ctx, |ui| {
                     ui.set_width(406.);
                     ui.add_space(6.);
                     match &req {
                         Request::Save { new, .. } => {
-                            heading(ui, c, 4, "确认应用监测策略");
+                            if dialog_title(ui, c, "确认应用监测策略") {
+                                self.confirm = None;
+                            }
                             ui.label(format!(
                                 "{}   ·   每 {} 秒   ·   {} ms   ·   {}",
                                 new.strategy.mode.title(),
@@ -776,8 +887,37 @@ impl App {
                             guide(ui, c, "只更新本机监测配置，保存后重新累计异常次数。");
                         }
                         Request::Switch { from, to } => {
-                            heading(ui, c, 3, "确认手动切换");
-                            ui.label(format!("节点选择      {from}    →    {to}"));
+                            if dialog_title(ui, c, "确认手动切换") {
+                                self.confirm = None;
+                            }
+                            ui.label(
+                                RichText::new(format!("{from}   →   {to}"))
+                                    .font(font(19.))
+                                    .color(c.accent),
+                            );
+                            if let Some(row) = &self.state.last
+                                && let (Some(&left), Some(&right)) =
+                                    (row.values.get(from), row.values.get(to))
+                                && left > 0
+                                && right > 0
+                            {
+                                let delta = if left == right {
+                                    "延迟相同".to_owned()
+                                } else {
+                                    format!(
+                                        "目标节点{} {} ms",
+                                        if right < left { "快" } else { "慢" },
+                                        right.abs_diff(left)
+                                    )
+                                };
+                                small(
+                                    ui,
+                                    c,
+                                    format!(
+                                        "上次采样    {left} ms   →   {right} ms    ·    {delta}"
+                                    ),
+                                );
+                            }
                             guide(
                                 ui,
                                 c,
@@ -793,15 +933,29 @@ impl App {
                         _ => {}
                     }
                     ui.add_space(7.);
-                    ui.horizontal(|ui| {
-                        if button(ui, c, "确认", true) {
-                            self.submit(req);
-                            self.confirm = None;
-                        }
-                        if button(ui, c, "取消", false) {
-                            self.confirm = None;
-                        }
-                    });
+                    rule(ui, c);
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 36.),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            if button(
+                                ui,
+                                c,
+                                if matches!(req, Request::Save { .. }) {
+                                    "确认应用"
+                                } else {
+                                    "确认切换"
+                                },
+                                true,
+                            ) {
+                                self.submit(req);
+                                self.confirm = None;
+                            }
+                            if button(ui, c, "取消", false) {
+                                self.confirm = None;
+                            }
+                        },
+                    );
                 });
             if modal.should_close() {
                 self.confirm = None;
@@ -810,9 +964,10 @@ impl App {
         if let Some((msg, t, ok)) = &self.toast
             && *t >= now()
         {
+            let slide = reveal(ctx, "toast", (msg, t), 0.24);
             Area::new(Id::new("toast"))
                 .order(Order::Foreground)
-                .anchor(Align2::CENTER_BOTTOM, vec2(0., -19.))
+                .anchor(Align2::CENTER_BOTTOM, vec2(0., -19. + (1. - slide) * 11.))
                 .show(ctx, |ui| {
                     Frame::new()
                         .corner_radius(8)
@@ -871,7 +1026,7 @@ impl App {
             match self.shot {
                 1..=5 => self.screen(self.shot),
                 6 => {
-                    self.change_theme(ctx, true);
+                    self.apply_theme(ctx, 2);
                     self.screen(0);
                 }
                 7..=11 => self.screen(self.shot - 6),
@@ -897,14 +1052,17 @@ impl App {
                     self.screen(4);
                     self.draft = self.cfg.protection();
                     self.run_simulation();
+                    self.report = Report::Simulation;
                 }
                 16 => {
                     self.draft = self.cfg.clone();
+                    self.settings_page = 5;
                     self.screen(5);
                 }
                 17 if self.preview => {
                     // Capture an offline example from the preview samples only.
                     self.screen(4);
+                    self.report = Report::Week;
                     self.cfg.strategy.trial_until =
                         now() + clash_node_watch::protection::WEEK - 86400;
                     self.draft = self.cfg.clone();
@@ -944,8 +1102,19 @@ impl eframe::App for App {
             self.node_detail = None;
             self.screen(page);
         }
-        if self.capture {
-            ctx.style_mut(|s| s.animation_time = 0.01);
+        let level = if self.capture {
+            0
+        } else {
+            self.tray_options.motion_level()
+        };
+        ctx.data_mut(|d| d.insert_temp(Id::new("motion-level"), level));
+        let duration = match level {
+            0 => 0.001,
+            1 => 0.14,
+            _ => 0.22,
+        };
+        if ctx.style().animation_time != duration {
+            ctx.style_mut(|s| s.animation_time = duration);
         }
         ctx.request_repaint_after(Duration::from_millis(950));
         self.draw(ctx);
@@ -1004,18 +1173,42 @@ impl App {
                 } else {
                     12.
                 };
-                self.header(ui);
-                let mut scroll = ScrollArea::vertical();
-                if self.capture && self.shot == 16 {
-                    scroll = scroll.vertical_scroll_offset(380.0);
-                } else if self.capture && self.shot == 17 {
-                    scroll = scroll.vertical_scroll_offset(315.);
+                if self.page != 0 {
+                    self.notice(ui);
+                } else if self.tray_options.layout != 0 {
+                    self.header(ui);
                 }
-                scroll
-                    .id_salt(("page", self.page))
+                if self.report != Report::Main && ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    self.report = Report::Main;
+                }
+                ScrollArea::vertical()
+                    .id_salt((
+                        "page",
+                        self.page,
+                        self.settings_page,
+                        self.report,
+                        self.node_detail.is_some(),
+                        self.selected.is_some(),
+                        self.tray_options.layout,
+                    ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        let open = reveal(
+                            ctx,
+                            "page",
+                            (
+                                self.page,
+                                self.theme_id,
+                                self.report,
+                                self.node_detail.is_some(),
+                                self.selected.is_some(),
+                                self.settings_page,
+                                self.tray_options.layout,
+                            ),
+                            0.31,
+                        );
+                        ui.multiply_opacity(0.43 + 0.57 * open);
                         match self.page {
                             0 => self.overview(ui),
                             1 => self.nodes(ui),

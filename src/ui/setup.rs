@@ -17,6 +17,13 @@ pub(super) struct Wizard {
     demo: bool,
 }
 
+pub(super) fn rail_width(ctx: &Context) -> f32 {
+    if ctx.screen_rect().width() > 1060. {
+        288.
+    } else {
+        232.
+    }
+}
 fn validate(c: &Config, found: &Discovery) -> Result<()> {
     ensure!(
         c.clash.profile == found.profile,
@@ -193,7 +200,8 @@ impl Wizard {
         let mut save = false;
         SidePanel::left("guide-steps")
             .resizable(false)
-            .exact_width(233.)
+            .exact_width(rail_width(ctx))
+            .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(c.nav)
@@ -261,7 +269,6 @@ impl Wizard {
                 }
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     small(ui, c, "设置与历史记录保存在本机");
-                    small(ui, c, format!("NekoWatch   {}", clash_node_watch::VERSION));
                 });
             });
         TopBottomPanel::bottom("guide-controls")
@@ -354,7 +361,9 @@ impl Wizard {
                 );
                 ui.add_space(18.);
                 match self.step {
-                    0 => self.connection(ui, c),
+                    0 => {
+                        ScrollArea::vertical().show(ui, |ui| self.connection(ui, c));
+                    }
                     1 => self.nodes(ui, c),
                     _ => self.confirm(ui, c),
                 }
@@ -366,28 +375,34 @@ impl Wizard {
     }
 
     fn connection(&self, ui: &mut Ui, c: Colors) {
-        c.card().show(ui, |ui| {
+        ui.scope(|ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                if self.job.is_some() {
-                    ui.spinner();
-                } else {
-                    dot(ui, if self.data.is_some() { c.ok } else { c.warn });
-                }
-                title(
-                    ui,
-                    if self.job.is_some() {
-                        "正在连接…"
-                    } else if self.data.is_some() {
-                        "已连接 Clash Verge Rev"
-                    } else {
-                        "暂时无法连接"
-                    },
-                );
-            });
+            let status = if self.data.is_some() { c.ok } else { c.warn };
+            Frame::new()
+                .inner_margin(18)
+                .corner_radius(10)
+                .fill(status.gamma_multiply(0.11))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if self.job.is_some() {
+                            super::style::pending(ui, c);
+                        } else {
+                            dot(ui, if self.data.is_some() { c.ok } else { c.warn });
+                        }
+                        title(
+                            ui,
+                            if self.job.is_some() {
+                                "正在连接…"
+                            } else if self.data.is_some() {
+                                "已连接 Clash Verge Rev"
+                            } else {
+                                "暂时无法连接"
+                            },
+                        );
+                    });
+                });
             ui.add_space(14.);
-            rule(ui, c);
-            ui.add_space(10.);
             if let Some(d) = &self.data {
                 line(ui, c, "当前订阅", "已自动识别");
                 line(ui, c, "代理模式", "规则模式");
@@ -395,17 +410,32 @@ impl Wizard {
                 line(ui, c, "可选节点", &format!("{} 个", d.nodes.len()));
                 line(ui, c, "当前使用", &d.current);
             } else {
-                ui.label("请启动 Clash Verge Rev，选择订阅并切换至规则模式。");
-                ui.add_space(8.);
-                small(
-                    ui,
-                    c,
-                    "确认存在名为「节点选择」的手动选择组，并包含至少两个代理节点。",
-                );
+                for (num, name, hint) in [
+                    (
+                        "01",
+                        "启动 Clash Verge Rev",
+                        "保持本机客户端运行并选择订阅。",
+                    ),
+                    ("02", "确认使用规则模式", "请先在 Clash 中切换到规则模式。"),
+                    (
+                        "03",
+                        "检查「节点选择」",
+                        "应为手动选择组，并包含至少两个代理节点。",
+                    ),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(c.accent, num);
+                        ui.vertical(|ui| {
+                            title(ui, name);
+                            small(ui, c, hint);
+                        });
+                    });
+                    ui.add_space(8.);
+                }
             }
         });
-        ui.add_space(18.);
-        guide(
+        ui.add_space(6.);
+        small(
             ui,
             c,
             "仅管理「节点选择」。OpenAI 策略组及其他分流规则保持原样。",
@@ -432,91 +462,85 @@ impl Wizard {
             });
         });
         ui.add_space(9.);
-        c.card()
-            .inner_margin(Margin::symmetric(15, 9))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let q = self.query.to_lowercase();
-                let list = found
-                    .nodes
-                    .iter()
-                    .filter(|n| n.to_lowercase().contains(&q))
-                    .collect::<Vec<_>>();
-                if list.is_empty() {
-                    small(ui, c, "没有匹配的节点");
-                }
-                ScrollArea::vertical()
-                    .max_height((ui.available_height() - 15.).max(130.))
-                    .auto_shrink([false, true])
-                    .show_rows(ui, 44., list.len(), |ui, range| {
-                        for i in range {
-                            let n = list[i];
-                            let group = if cfg.nodes.primary.contains(n) {
-                                1
-                            } else if cfg.nodes.backup.contains(n) {
-                                2
-                            } else {
-                                0
-                            };
-                            ui.push_id(n, |ui| {
-                                ui.allocate_ui_with_layout(
-                                    vec2(ui.available_width(), 44.),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        dot(
-                                            ui,
-                                            if group == 1 {
-                                                c.ok
-                                            } else if group == 2 {
-                                                c.blue
-                                            } else {
-                                                c.border
-                                            },
-                                        );
-                                        let w = (ui.available_width() - 288.).max(82.);
-                                        ui.allocate_ui_with_layout(
-                                            vec2(w, 30.),
-                                            Layout::left_to_right(Align::Center),
-                                            |ui| {
-                                                ui.add(Label::new(n).truncate()).on_hover_text(n);
-                                            },
-                                        );
-                                        if *n == found.current {
-                                            tag(ui, c, "使用中", c.ok);
+        Frame::new().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.;
+            let q = self.query.to_lowercase();
+            let list = found
+                .nodes
+                .iter()
+                .filter(|n| n.to_lowercase().contains(&q))
+                .collect::<Vec<_>>();
+            if list.is_empty() {
+                small(ui, c, "没有匹配的节点");
+            }
+            ScrollArea::vertical()
+                .max_height((ui.available_height() - 15.).max(130.))
+                .auto_shrink([false, true])
+                .show_rows(ui, 34., list.len(), |ui, range| {
+                    for i in range {
+                        let n = list[i];
+                        let group = if cfg.nodes.primary.contains(n) {
+                            1
+                        } else if cfg.nodes.backup.contains(n) {
+                            2
+                        } else {
+                            0
+                        };
+                        ui.push_id(n, |ui| {
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), 34.),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    dot(
+                                        ui,
+                                        if group == 1 {
+                                            c.ok
+                                        } else if group == 2 {
+                                            c.blue
+                                        } else {
+                                            c.border
+                                        },
+                                    );
+                                    let w = (ui.available_width() - 288.).max(82.);
+                                    ui.allocate_ui_with_layout(
+                                        vec2(w, 30.),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.add(Label::new(n).truncate()).on_hover_text(n);
+                                        },
+                                    );
+                                    if *n == found.current {
+                                        tag(ui, c, "使用中", c.ok);
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        for (g, label) in [(0, "忽略"), (2, "备用"), (1, "优先")]
+                                        {
+                                            let can =
+                                                g == 0 || group != 0 || cfg.names().count() < 16;
+                                            if ui
+                                                .add_enabled_ui(can, |ui| {
+                                                    segment(ui, c, label, g == group)
+                                                })
+                                                .inner
+                                                && g != group
+                                            {
+                                                assign(cfg, n, g);
+                                            }
                                         }
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                for (g, label) in
-                                                    [(0, "忽略"), (2, "备用"), (1, "优先")]
-                                                {
-                                                    let can = g == 0
-                                                        || group != 0
-                                                        || cfg.names().count() < 16;
-                                                    if ui
-                                                        .add_enabled_ui(can, |ui| {
-                                                            segment(ui, c, label, g == group)
-                                                        })
-                                                        .inner
-                                                        && g != group
-                                                    {
-                                                        assign(cfg, n, g);
-                                                    }
-                                                }
-                                            },
-                                        );
-                                    },
-                                );
-                            });
-                        }
-                    });
-            });
+                                    });
+                                },
+                            );
+                        });
+                    }
+                });
+        });
     }
     fn confirm(&mut self, ui: &mut Ui, c: Colors) {
         let cfg = &mut self.selection;
         ScrollArea::vertical().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            c.card().show(ui, |ui| {
+            ui.scope(|ui| {
                 ui.set_width(ui.available_width());
                 title(ui, "监测名单");
                 ui.add_space(7.);
@@ -543,30 +567,36 @@ impl Wizard {
                 }
             });
             ui.add_space(14.);
-            c.card().show(ui, |ui| {
+            ui.scope(|ui| {
                 ui.set_width(ui.available_width());
                 title(ui, "触发条件");
                 ui.add_space(8.);
                 let m = &mut cfg.monitor;
                 ui.horizontal(|ui| {
-                    ui.add_sized([125., 32.], Label::new("检测间隔").halign(Align::LEFT));
-                    ui.add(
+                    ui.colored_label(c.muted, "检测间隔");
+                    ui.add_space((ui.available_width() - 194.).max(0.));
+                    ui.add_sized(
+                        [175., 32.],
                         DragValue::new(&mut m.interval)
                             .range(10..=3600)
                             .suffix(" 秒"),
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.add_sized([125., 32.], Label::new("延迟阈值").halign(Align::LEFT));
-                    ui.add(
+                    ui.colored_label(c.muted, "延迟阈值");
+                    ui.add_space((ui.available_width() - 194.).max(0.));
+                    ui.add_sized(
+                        [175., 32.],
                         DragValue::new(&mut m.max_latency)
                             .range(1..=m.timeout as u32)
                             .suffix(" ms"),
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.add_sized([125., 32.], Label::new("连续异常").halign(Align::LEFT));
-                    ui.add(
+                    ui.colored_label(c.muted, "连续异常");
+                    ui.add_space((ui.available_width() - 194.).max(0.));
+                    ui.add_sized(
+                        [175., 32.],
                         DragValue::new(&mut m.failure_threshold)
                             .range(1..=20)
                             .suffix(" 轮"),
@@ -587,12 +617,25 @@ impl Wizard {
 }
 fn line(ui: &mut Ui, c: Colors, label: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [125., 34.],
-            Label::new(RichText::new(label).color(c.muted)).halign(Align::LEFT),
-        );
-        ui.add(Label::new(RichText::new(value).color(c.text).size(15.)).wrap());
+        ui.set_min_height(26.);
+        ui.colored_label(c.muted, label);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(
+                Label::new(
+                    RichText::new(value)
+                        .color(if label == "当前使用" {
+                            c.accent
+                        } else {
+                            c.text
+                        })
+                        .size(15.),
+                )
+                .wrap(),
+            );
+        });
     });
+    ui.spacing_mut().item_spacing.y = 5.;
+    rule(ui, c);
 }
 #[cfg(test)]
 mod tests {

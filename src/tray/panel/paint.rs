@@ -44,10 +44,10 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
     ch(16) | ch(8) | ch(0)
 }
 fn chart_height(height: f32) -> f32 {
-    (height - 300.).clamp(135., 271.)
+    (height - 306.).clamp(135., 436.)
 }
 pub(super) fn plot_bounds(height: f32) -> BoxF {
-    [60., 224., 296., chart_height(height) - 121.]
+    [60., 224., 296., chart_height(height) - 144.]
 }
 struct Sheet<'a> {
     cursor: Option<i32>,
@@ -57,6 +57,8 @@ struct Sheet<'a> {
     a: Palette,
     height: f32,
     keyboard: bool,
+    progress: f32,
+    trends: bool,
     busy: bool,
 }
 impl Sheet<'_> {
@@ -83,21 +85,20 @@ impl Sheet<'_> {
         } else {
             a.fg
         };
-        let bg = if primary {
-            if on {
-                mix(a.accent, a.fg, 0.13)
-            } else {
-                a.accent
-            }
-        } else if lit || on {
+        let fill = if !primary && (lit || on) {
             a.tint
-        } else {
+        } else if disabled || !primary {
             a.soft
+        } else {
+            let base = match action {
+                Action::Exit => a.bad,
+                Action::Measure => a.accent,
+                _ if a.accent == Palette::theme(3).accent => a.fg,
+                _ => a.accent,
+            };
+            if on { mix(base, a.on, 0.13) } else { base }
         };
-        self.c.fill(r, 5., if !primary && !on { a.bg } else { bg });
-        if !primary {
-            self.c.outline(r, 5., 1., a.edge);
-        }
+        self.c.fill(r, 9., fill);
         self.focus(r, on);
         let mid = r[0] + r[2] / 2.;
         let y = r[1] + r[3] / 2.;
@@ -116,10 +117,10 @@ impl Sheet<'_> {
             col,
         );
     }
-    fn header(&mut self, h: Health, mode: &Mode, pinned: bool) {
+    fn header(&mut self, h: Health, mode: &Mode, pinned: bool, theme: u8) {
         let a = self.a;
         if *mode == Mode::List {
-            self.c.logo([14., 9., 30., 30.]);
+            self.c.logo([14., 9., 30., 30.], theme);
             self.c
                 .text([51., 5., 145., 38.], "NekoWatch", 16, true, LEFT, a.fg);
         } else {
@@ -137,6 +138,7 @@ impl Sheet<'_> {
             let title = match mode {
                 Mode::Tools => "更多工具",
                 Mode::Locks => "锁定节点",
+                Mode::Appearance => "Mini 外观",
                 Mode::Detail { from, to } if from == to => "节点详情",
                 Mode::Detail { .. } => "切换节点",
                 Mode::Quit => "退出监测",
@@ -160,6 +162,8 @@ impl Sheet<'_> {
         } else {
             a.health(h)
         };
+        self.c
+            .fill([211., 10., 87., 29.], 12., mix(a.card, hue, 0.1));
         self.c.circle(224., 24.5, 3.2, hue);
         self.c.text(
             [232., 10., 61., 29.],
@@ -202,17 +206,19 @@ impl Sheet<'_> {
         let a = self.a;
         let limit = s.config.as_ref().map_or(500, |cfg| cfg.monitor.max_latency);
         let name = if n.is_empty() { "等待节点" } else { n };
-        let active = self.hit([14., 51., 364., 79.], Action::Detail);
-        self.focus([14., 51., 364., 79.], active);
+        let ink = if fresh(s) { a.accent } else { a.muted };
+        self.c.fill([10., 47., 372., 150.], 12., a.bg);
+        let active = self.hit([14., 51., 364., 104.], Action::Detail);
+        self.focus([14., 51., 364., 104.], active);
         self.c.text(
-            [21., 49., 218., 28.],
+            [21., 65., 218., 28.],
             &compact(name, 25),
             15,
             true,
             LEFT,
             if active { a.accent } else { a.fg },
         );
-        let countdown = if p.countdown && v.due > 0 && !v.paused {
+        let countdown = if p.countdown && v.due > 0 && fresh(s) {
             let t = (v.due - now()).max(0);
             if t == 0 {
                 "检测中…".into()
@@ -230,7 +236,7 @@ impl Sheet<'_> {
             String::new()
         };
         self.c.text(
-            [235., 49., 136., 28.],
+            [235., 65., 136., 28.],
             &countdown,
             13,
             false,
@@ -239,21 +245,56 @@ impl Sheet<'_> {
         );
         let ms = latency(s, n);
         let col = if fresh(s) {
-            a.value(ms, limit)
+            if ms.is_some_and(|v| v > 0 && v <= limit) {
+                ink
+            } else {
+                a.value(ms, limit)
+            }
         } else {
             a.muted
         };
-        let value = measured(s, n);
-        self.c.text(
-            [20., 77., 189., 49.],
-            &value,
-            if value.chars().count() > 8 { 26 } else { 34 },
-            true,
-            LEFT,
-            col,
-        );
+        let y = 91. + (1. - self.progress) * 6.;
+        if let Some(ms @ 1..) = ms {
+            let value = ms.to_string();
+            let sz = match value.len() {
+                1..=3 => 56,
+                4 => 46,
+                5 => 38,
+                _ => 25,
+            };
+            self.c
+                .text([20., y, 156., 64.], &value, sz, true, LEFT, col);
+            self.c.text(
+                [
+                    25. + (value.len() as f32 * sz as f32 * 0.72).min(148.),
+                    y + 17.,
+                    40.,
+                    52.,
+                ],
+                "ms",
+                16,
+                false,
+                LEFT,
+                a.muted,
+            );
+        } else {
+            self.c
+                .text([20., y, 189., 64.], &measured(s, n), 28, true, LEFT, col);
+        }
         if p.trends {
-            spark(self.c, s, n, [220., 86., 148., 31.], a.accent, a.bad);
+            spark(self.c, s, n, [210., 99., 158., 49.], ink, a.bad);
+            if self.progress < 1. {
+                self.c.fill(
+                    [
+                        209. + 161. * self.progress,
+                        96.,
+                        161. * (1. - self.progress),
+                        57.,
+                    ],
+                    0.,
+                    a.bg,
+                );
+            }
         }
         let (mut status, tone) = model::summary(s);
         let mut ink = a.tone(tone);
@@ -264,14 +305,29 @@ impl Sheet<'_> {
             ink = if *ok { a.fg } else { a.bad };
         }
         self.c.text(
-            [21., 126., 350., 29.],
+            [21., 155., 350., 29.],
             &compact(&status, 48),
             13,
             false,
             LEFT,
             ink,
         );
-        self.c.line((20., 161.), (372., 161.), 1., a.edge);
+        if p.countdown
+            && v.due > 0
+            && v.next_check.is_empty()
+            && !v.paused
+            && fresh(s)
+            && let Some(cfg) = &s.config
+        {
+            let fraction =
+                clash_node_watch::display::interval_fraction(v.due - now(), cfg.monitor.interval);
+            self.c.fill([22., 192., 347., 2.5], 1., a.soft);
+            self.c.fill(
+                [22., 192., 347. * fraction * self.progress, 2.5],
+                1.,
+                a.accent,
+            );
+        }
     }
     fn list(&mut self, s: &DisplayState, cap: usize, page: &mut usize) {
         let a = self.a;
@@ -291,46 +347,50 @@ impl Sheet<'_> {
                 if first >= start + cap || cursor <= start || list.is_empty() {
                     continue;
                 }
-                self.c.text(
-                    [20., y, 97., GROUP],
-                    &format!("{title}   {}", list.len()),
-                    12,
-                    true,
-                    LEFT,
-                    a.muted,
-                );
-                let paged = pages > 1 && y == HEADER;
-                self.c.line(
-                    (105., y + 13.5),
-                    (if paged { 254. } else { 371. }, y + 13.5),
-                    1.,
-                    a.edge,
-                );
-                if paged {
+                if pages > 1 {
                     self.c.text(
-                        [256., y, 49., GROUP],
-                        &format!("{}/{pages}", *page + 1),
+                        [20., y, 97., GROUP],
+                        &format!("{title}   {}", list.len()),
                         12,
-                        false,
-                        CENTER,
+                        true,
+                        LEFT,
                         a.muted,
                     );
-                    for (x, d, g) in [(307., -1, G::Back), (342., 1, G::Arrow)] {
-                        let ok = if d < 0 { *page > 0 } else { *page + 1 < pages };
-                        let r = [x, y, 32., GROUP];
-                        if ok && self.hit(r, Action::Page(d)) {
-                            self.c.fill(r, 7., a.soft);
-                        }
-                        icon(
-                            self.c,
-                            x + 16.,
-                            y + 13.,
-                            g,
-                            if ok { a.accent } else { a.muted },
+                    let paged = pages > 1 && y == HEADER;
+                    self.c.line(
+                        (105., y + 13.5),
+                        (if paged { 254. } else { 371. }, y + 13.5),
+                        1.,
+                        a.edge,
+                    );
+                    if paged {
+                        self.c.text(
+                            [256., y, 49., GROUP],
+                            &format!("{}/{pages}", *page + 1),
+                            12,
+                            false,
+                            CENTER,
+                            a.muted,
                         );
+                        for (x, d, g) in [(307., -1, G::Back), (342., 1, G::Arrow)] {
+                            let ok = if d < 0 { *page > 0 } else { *page + 1 < pages };
+                            let r = [x, y, 32., GROUP];
+                            if ok && self.hit(r, Action::Page(d)) {
+                                self.c.fill(r, 7., a.soft);
+                            }
+                            icon(
+                                self.c,
+                                x + 16.,
+                                y + 13.,
+                                g,
+                                if ok { a.accent } else { a.muted },
+                            );
+                        }
                     }
+                    y += GROUP;
+                } else if y == HEADER {
+                    y += GROUP;
                 }
-                y += GROUP;
                 for n in list
                     .iter()
                     .skip(start.saturating_sub(first))
@@ -339,8 +399,8 @@ impl Sheet<'_> {
                     let r = [14., y + 1., 364., ROW - 2.];
                     let active = *n == v.current;
                     let over = self.hit(r, Action::Node(n.clone()));
-                    if over {
-                        self.c.fill(r, 4., a.soft);
+                    if active || over {
+                        self.c.fill(r, 8., if active { a.tint } else { a.soft });
                     }
                     self.focus(r, over);
 
@@ -358,28 +418,60 @@ impl Sheet<'_> {
                         a.value(val, c.monitor.max_latency)
                     };
                     let mid = y + ROW / 2.;
-                    if active {
-                        self.c.fill([12., mid - 8., 3., 16.], 0., a.accent);
+
+                    self.c.text(
+                        [22., y, if self.trends { 92. } else { 194. }, ROW],
+                        &compact(n, 23),
+                        14,
+                        active,
+                        LEFT,
+                        a.fg,
+                    );
+                    if self.trends && !missing {
+                        let color = if faded {
+                            a.muted
+                        } else if active {
+                            a.accent
+                        } else if hue != a.fg {
+                            hue
+                        } else {
+                            a.good
+                        };
+                        spark(self.c, s, n, [177., mid - 12., 91., 24.], color, a.bad);
                     }
-                    self.c
-                        .text([21., y, 179., ROW], &compact(n, 23), 14, active, LEFT, a.fg);
-                    let status = if faded {
-                        ""
-                    } else if val == Some(0) {
+                    let status = if active {
+                        "在用"
+                    } else if !faded && val == Some(0) {
                         "失败"
-                    } else if val.is_some_and(|x| x > c.monitor.max_latency) {
+                    } else if !faded && val.is_some_and(|x| x > c.monitor.max_latency) {
                         "偏慢"
+                    } else if title == "优先节点" {
+                        "优先"
                     } else {
-                        ""
+                        "备用"
                     };
-                    if active {
-                        self.c
-                            .text([202., y, 38., ROW], "在用", 12, true, LEFT, a.accent);
-                    }
-                    self.c
-                        .text([242., y, 38., ROW], status, 12, false, LEFT, hue);
-                    self.c
-                        .text([279., y, 92., ROW], &value, 14, active, RIGHT, hue);
+                    self.c.text(
+                        [if self.trends { 116. } else { 215. }, y, 48., ROW],
+                        status,
+                        12,
+                        active,
+                        LEFT,
+                        if active && !faded {
+                            a.accent
+                        } else if hue == a.fg {
+                            a.muted
+                        } else {
+                            hue
+                        },
+                    );
+                    self.c.text(
+                        [279., y, 92., ROW],
+                        &value,
+                        14,
+                        active,
+                        RIGHT,
+                        if active && hue == a.fg { a.accent } else { hue },
+                    );
                     y += ROW;
                 }
             }
@@ -394,27 +486,38 @@ impl Sheet<'_> {
             );
         }
         let top = self.height - FOOT;
-        self.c.line((16., top + 6.), (376., top + 6.), 1., a.edge);
+
         let off = self.busy || s.config.is_none();
-        let label = if v.locked {
+        let resume = v.paused && s.config.as_ref().is_some_and(|c| c.monitor.enabled);
+        let label = if resume {
+            "恢复监测".into()
+        } else if v.locked {
             "解除锁定".into()
         } else {
             format!("锁定 {}", compact(&v.current, 11))
         };
         self.key(
-            [20., top + 17., 171., 35.],
-            if v.locked {
+            [20., top + 17., 171., 49.],
+            if resume {
+                Action::Pause(false)
+            } else if v.locked {
                 Action::Lock(false)
             } else {
                 Action::LockMenu
             },
-            if v.locked { G::Unlock } else { G::Lock },
+            if resume {
+                G::Play
+            } else if v.locked {
+                G::Unlock
+            } else {
+                G::Lock
+            },
             &label,
-            false,
-            off || (!v.locked && v.current.is_empty()),
+            resume,
+            off || (!resume && !v.locked && v.current.is_empty()),
         );
         self.key(
-            [201., top + 17., 171., 35.],
+            [201., top + 17., 171., 49.],
             Action::Measure,
             G::Bolt,
             if self.busy {
@@ -422,24 +525,39 @@ impl Sheet<'_> {
             } else {
                 "立即测速"
             },
-            false,
+            !resume,
             off,
         );
-        self.c.line((20., top + 65.), (372., top + 65.), 1., a.edge);
-        let main = [14., top + 69., 294., 37.];
+        self.c.line((20., top + 86.), (372., top + 86.), 1., a.edge);
+        let main = [14., top + 97., 194., 37.];
         let over = self.hit(main, Action::Main(None));
         self.focus(main, over);
         self.c.text(
-            [21., top + 69., 260., 37.],
+            [21., top + 97., 147., 37.],
             "打开管理界面",
             14,
             false,
             LEFT,
             if over { a.accent } else { a.fg },
         );
-        icon(self.c, 291., top + 87., G::Arrow, a.muted);
+        icon(self.c, 185., top + 115., G::Arrow, a.muted);
+        let palette = [217., top + 99., 95., 32.];
+        let active = self.hit(palette, Action::Appearance);
+        if active {
+            self.c.fill(palette, 8., a.tint);
+        }
+        self.focus(palette, active);
+        self.c.circle(236., top + 115., 5., a.accent);
+        self.c.text(
+            [249., top + 99., 58., 32.],
+            "外观",
+            14,
+            true,
+            LEFT,
+            a.accent,
+        );
         self.key(
-            [321., top + 71., 51., 32.],
+            [321., top + 99., 51., 32.],
             Action::More,
             G::More,
             "",
@@ -503,6 +621,18 @@ impl Sheet<'_> {
             }
         }
         t.draw(self.c, rect, col, a.bad);
+        if h >= 35. {
+            for (i, sec) in [900, 600, 300, 0].into_iter().enumerate() {
+                self.c.text(
+                    [x + i as f32 * w / 3. - 24., y + h + 5., 48., 19.],
+                    &dt(end - sec, "%H:%M"),
+                    11,
+                    false,
+                    CENTER,
+                    a.muted,
+                );
+            }
+        }
         if let Some((px, ms, _)) = probe {
             self.c.line((px, y), (px, y + h), 1., a.muted);
             let py = at(ms);
@@ -523,8 +653,7 @@ impl Sheet<'_> {
             vec![(14., 167., from), (211., 167., to)]
         };
         for (x, w, n) in pair {
-            let col = if n == from { a.muted } else { a.accent };
-            self.c.fill([x, 53., w, 111.], 12., a.card);
+            let col = a.fg;
             let role = if n == v.current {
                 "当前节点"
             } else if n == from {
@@ -545,17 +674,23 @@ impl Sheet<'_> {
             self.c.text(
                 [x, 115., w, 39.],
                 &measured(s, n),
-                20,
+                if active { 32 } else { 23 },
                 true,
                 CENTER,
-                a.value(latency(s, n), limit),
+                if !fresh(s) {
+                    a.muted
+                } else if active || n != from {
+                    a.accent
+                } else {
+                    a.value(latency(s, n), limit)
+                },
             );
         }
         if !active {
             icon(self.c, 196., 109., G::Arrow, a.muted);
         }
         let chart_h = chart_height(self.height);
-        self.c.fill([14., 176., 364., chart_h], 12., a.card);
+        self.c.line((20., 170.), (372., 170.), 1., a.edge);
         let name = compact(to, 18);
         let col = a.accent;
         self.c.circle(32., 197., 4., col);
@@ -583,8 +718,14 @@ impl Sheet<'_> {
             let x = 22. + i as f32 * 116.;
             self.c
                 .text([x, base + 5., 116., 21.], label, 12, false, CENTER, a.muted);
-            self.c
-                .text([x, base + 24., 116., 28.], &m[i], 15, true, CENTER, a.fg);
+            self.c.text(
+                [x, base + 24., 116., 28.],
+                &m[i],
+                if m[i].len() <= 7 { 20 } else { 15 },
+                true,
+                CENTER,
+                a.fg,
+            );
         }
         let (note, tone) = if v.current != from {
             ("实际线路已经改变，请返回重新查看".into(), Tone::Attention)
@@ -594,13 +735,31 @@ impl Sheet<'_> {
             model::notice(s, to)
         };
         let note_y = base + 70.;
+        let note_color = if active && v.current == from && health(s) == Health::Good {
+            a.good
+        } else if !active
+            && fresh(s)
+            && (latency(s, to)
+                .zip(latency(s, from))
+                .is_some_and(|(new, old)| new > old)
+                || v.current != from)
+        {
+            a.warn
+        } else {
+            a.tone(tone)
+        };
+        self.c.fill(
+            [14., note_y - 4., 364., 52.],
+            9.,
+            mix(a.bg, note_color, 0.10),
+        );
         self.c.text(
             [14., note_y, 364., 24.],
             &compact(&note, 46),
             13,
             true,
             CENTER,
-            a.tone(tone),
+            note_color,
         );
         let extra = if active {
             let since = now() - 3600;
@@ -664,7 +823,7 @@ impl Sheet<'_> {
     }
     fn tools(&mut self, s: &DisplayState) {
         let a = self.a;
-        let dy = ((self.height - 135.) / 12.).min(41.);
+        let dy = ((self.height - 135.) / 12.).min(50.);
         let mut y = 51.;
         for (i, (action, g, name)) in [
             (
@@ -740,11 +899,81 @@ impl Sheet<'_> {
             y += dy;
         }
     }
+    fn appearance(&mut self, p: &Preferences, s: &DisplayState) {
+        let a = self.a;
+        let n = &s.snapshot.current;
+        let small = self.height < 470.;
+        let top = if small { 128. } else { 205. };
+        self.c.fill([18., 59., 356., top - 68.], 12., a.nav);
+        self.c
+            .text([34., 62., 195., 30.], &compact(n, 20), 15, true, LEFT, a.fg);
+        self.c.text(
+            [34., 83., 200., top - 96.],
+            &measured(s, n),
+            if small { 22 } else { 32 },
+            true,
+            LEFT,
+            a.accent,
+        );
+        if p.trends {
+            spark(self.c, s, n, [237., top - 54., 116., 33.], a.accent, a.bad);
+        }
+        let step = ((self.height - top - 77.) / 4.).min(77.);
+        for (i, name) in ["跟随主窗口", "雾蓝", "暗夜", "暖白"]
+            .into_iter()
+            .enumerate()
+        {
+            let y = top + step * i as f32;
+            let r = [18., y, 356., step - 5.];
+            let active = p.theme == i as u8;
+            let over = self.hit(r, Action::Theme(i as u8));
+            let mid = y + (step - 5.) / 2.;
+            if active || over {
+                self.c.fill(r, 10., if active { a.tint } else { a.soft });
+            }
+            self.focus(r, over);
+            let tone = if i == 0 { a } else { Palette::theme(i as u8) };
+            self.c.fill([31., mid - 12., 42., 24.], 5., tone.bg);
+            self.c.outline([31., mid - 12., 42., 24.], 5., 1., a.edge);
+            self.c.fill([34., mid - 9., 9., 18.], 2., tone.nav);
+            self.c
+                .line((47., mid - 4.), (66., mid - 4.), 2., tone.accent);
+            self.c
+                .line((47., mid + 4.), (60., mid + 4.), 2., tone.muted);
+            self.c.text(
+                [87., y, 191., step - 5.],
+                name,
+                15,
+                active,
+                LEFT,
+                if active { a.accent } else { a.fg },
+            );
+            self.c
+                .circle(343., mid, 7., if active { a.accent } else { a.edge });
+            self.c
+                .circle(343., mid, if active { 3. } else { 5.5 }, a.bg);
+        }
+        self.key(
+            [19., self.height - 58., 354., 40.],
+            Action::Cancel,
+            G::Back,
+            "完成",
+            true,
+            false,
+        );
+    }
     fn locks(&mut self, s: &DisplayState) {
         let a = self.a;
-        self.c.fill([14., 56., 364., 94.], 12., a.card);
         self.c.text(
-            [30., 67., 330., 31.],
+            [238., 67., 123., 31.],
+            &measured(s, &s.snapshot.current),
+            16,
+            true,
+            RIGHT,
+            if fresh(s) { a.accent } else { a.muted },
+        );
+        self.c.text(
+            [30., 67., 198., 31.],
             &compact(&s.snapshot.current, 32),
             17,
             true,
@@ -769,7 +998,7 @@ impl Sheet<'_> {
         .enumerate()
         {
             self.key(
-                [17., 158. + i as f32 * 52., 358., 43.],
+                [17., 164. + i as f32 * 75., 358., 62.],
                 action,
                 G::Lock,
                 label,
@@ -778,7 +1007,7 @@ impl Sheet<'_> {
             );
         }
         self.c.text(
-            [18., 378., 356., 26.],
+            [18., 465., 356., 26.],
             "可随时解除。锁定无法保证公网 IP 不变。",
             12,
             false,
@@ -794,11 +1023,10 @@ impl Sheet<'_> {
             false,
         );
     }
-    fn quit(&mut self) {
+    fn quit(&mut self, theme: u8) {
         let a = self.a;
         let y = self.height / 2.;
-        self.c.circle(196., y - 83., 26., mix(a.bg, a.bad, 0.13));
-        icon(self.c, 196., y - 83., G::Power, a.bad);
+        self.c.logo([158., y - 146., 76., 76.], theme);
         self.c.text(
             [18., y - 50., 356., 36.],
             "退出本次监测？",
@@ -824,19 +1052,19 @@ impl Sheet<'_> {
             a.muted,
         );
         self.key(
-            [21., y + 74., 167., 38.],
+            [21., self.height - 60., 350., 42.],
             Action::Cancel,
             G::Back,
             "取消",
-            true,
+            false,
             false,
         );
         self.key(
-            [204., y + 74., 167., 38.],
+            [21., self.height - 113., 350., 42.],
             Action::Exit,
             G::Power,
             "确认退出",
-            false,
+            true,
             self.busy,
         );
     }
@@ -844,24 +1072,30 @@ impl Sheet<'_> {
 impl Panel {
     pub fn draw(&mut self, p: &Preferences, s: &DisplayState, busy: bool) {
         let height = self.height();
+        let progress = self.transition();
         let Some(c) = self.canvas.as_mut() else {
             return;
         };
         self.areas.clear();
-        let a = Palette::new(self.dark);
+        let a = Palette::theme(self.theme_id);
         c.begin(a.edge);
-        c.fill([1., 1., WIDTH - 2., height - 2.], 6., a.bg);
+        c.fill([1., 1., WIDTH - 2., height - 2.], 10., a.bg);
+        c.digits = p.digits;
+        c.fill([18., 45., 356., 1.], 0., a.edge);
+
         let mut sheet = Sheet {
             c,
             areas: &mut self.areas,
             hover: self.hover.as_ref(),
             cursor: self.cursor,
             keyboard: self.keyboard,
+            progress: if self.motion == 2 { progress } else { 1. },
+            trends: p.trends,
             a,
             height,
             busy,
         };
-        sheet.header(health(s), &self.mode, self.pinned);
+        sheet.header(health(s), &self.mode, self.pinned, self.theme_id);
         match &self.mode {
             Mode::List => {
                 sheet.hero(s, p, self.message.as_ref());
@@ -869,8 +1103,16 @@ impl Panel {
             }
             Mode::Tools => sheet.tools(s),
             Mode::Locks => sheet.locks(s),
-            Mode::Quit => sheet.quit(),
+            Mode::Appearance => sheet.appearance(p, s),
+            Mode::Quit => sheet.quit(self.theme_id),
             Mode::Detail { from, to } => sheet.detail(s, from, to, p.trends),
+        }
+        if progress < 1. {
+            c.wash(
+                [2., 45., WIDTH - 4., height - 47.],
+                a.bg,
+                (1. - progress) * 0.62,
+            );
         }
         if !c.finish() {
             self.hide(false);

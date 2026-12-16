@@ -24,6 +24,11 @@ pub(super) fn trace(
         .max()
         .unwrap_or(0)
         .max(320);
+    let peak = if w > 200. {
+        peak.saturating_add(peak / 10)
+    } else {
+        peak
+    };
     t.peak = peak;
     let mut line = Vec::new();
     let mut prev = 0;
@@ -64,6 +69,10 @@ impl Trace {
                 c.line((at, y + h / 2.), (at + 3., y + h / 2.), 1., color);
             }
             return;
+        }
+        if large && h > 0. && t.runs.iter().any(|line| line.len() >= 2) {
+            // Keep the stroke usable even if the optional fill is unavailable.
+            let _ = c.shade_trace(&t.runs, y, y + h, color);
         }
         for line in &t.runs {
             let radius = if large { 1.0 } else { 0.78 };

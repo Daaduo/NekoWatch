@@ -325,20 +325,29 @@ impl Updater {
         self.error = true;
         self.downloaded = false;
     }
-    pub(super) fn show(&mut self, ui: &mut Ui, c: Colors, home: &Paths, safe: bool) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        c: Colors,
+        home: &Paths,
+        safe: bool,
+        logo: TextureId,
+    ) {
         let busy = self.worker.is_some() || self.exiting;
-        c.card().show(ui, |ui| {
+        ui.scope(|ui| {
             ui.set_width(ui.available_width());
-            heading(ui, c, 5, "软件更新");
             ui.horizontal_wrapped(|ui| {
                 let edition = if self.setup { "安装版" } else { "便携版" };
-                ui.strong(format!("NekoWatch {VERSION}"));
-                small(ui, c, format!("Windows x64  ·  {edition}  ·  稳定版"));
+                ui.image((logo, Vec2::splat(52.)));
+                ui.vertical(|ui| {
+                    title(ui, &format!("NekoWatch {VERSION}"));
+                    small(ui, c, format!("Windows x64  ·  {edition}  ·  稳定版"));
+                });
                 if busy {
-                    ui.spinner();
+                    super::style::pending(ui, c);
                 }
                 ui.add_enabled_ui(!self.disabled && !busy, |ui| {
-                    if button(ui, c, "检查更新", self.package.is_none()) {
+                    if button(ui, c, "检查更新", false) {
                         self.package = None;
                         self.downloaded = false;
                         self.start(home, ui.ctx(), Task::Check);
@@ -357,7 +366,11 @@ impl Updater {
                     }
                 });
             });
-            if !self.status.is_empty() {
+            rule(ui, c);
+            title(ui, "软件更新");
+            if self.status.is_empty() {
+                small(ui, c, "点击检查更新，查看是否有新版本。");
+            } else {
                 ui.colored_label(if self.error { c.warn } else { c.blue }, &self.status);
             }
             if self.downloaded && !safe {
@@ -378,13 +391,14 @@ impl Updater {
                 );
             }
             ui.add_enabled_ui(!self.disabled && !busy, |ui| {
-                if ui
-                    .checkbox(
-                        &mut self.private,
-                        "使用本机 Git 登录访问私有仓库（Daaduo，仅本次会话）",
-                    )
-                    .changed()
-                {
+                rule(ui, c);
+                if switch_row(
+                    ui,
+                    c,
+                    "使用本机 Git 登录访问私有仓库",
+                    "仅本次会话访问 Daaduo 的私有仓库。",
+                    &mut self.private,
+                ) {
                     self.status.clear();
                     self.package = None;
                     self.downloaded = false;
@@ -401,11 +415,11 @@ impl Updater {
         {
             let modal=Modal::new(Id::new("update-confirm")).frame(c.card().inner_margin(20)).show(ui.ctx(),|ui|{
                 ui.set_width(422.);
-                heading(ui,c,5,"确认安装更新");
+                if dialog_title(ui,c,"确认安装更新"){self.confirm=false;}
                 ui.strong(format!("NekoWatch {VERSION}  →  {}",pkg.version));
                 ui.label("将暂时关闭管理界面和托盘，升级后自动重启。配置、历史与登录启动项保留，临时暂停和锁定状态会重置。");
                 small(ui,c,"来源 GitHub · Daaduo/NekoWatch。安装包未做 Windows 代码签名。");
-                ui.horizontal(|ui|{
+                rule(ui,c);ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                     if ui.add_enabled_ui(safe,|ui|button(ui,c,"确认安装并重启",true)).inner{
                         self.confirm=false;
                         self.start(home,ui.ctx(),Task::Prepare(pkg));

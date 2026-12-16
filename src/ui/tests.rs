@@ -69,10 +69,19 @@ impl Harness {
             .collect()
     }
     fn click(&mut self, label: &str) {
+        self.click_match(label, false);
+    }
+    fn click_last(&mut self, label: &str) {
+        self.click_match(label, true);
+    }
+    fn click_match(&mut self, label: &str, last: bool) {
         for _ in 0..3 {
             self.frame(vec![]);
         }
-        let list = self.frame(vec![]);
+        let mut list = self.frame(vec![]);
+        if last {
+            list.reverse();
+        }
         let pos = list
             .iter()
             .find(|(s, _)| s == label)
@@ -99,7 +108,7 @@ impl Harness {
 #[test]
 fn timed_lock_menu_submits_only_one_request() {
     let mut h = Harness::new(vec2(930., 630.));
-    h.click("定时锁定");
+    h.click("定时");
     h.click("锁定 30 分钟");
     assert!(
         h.cmds
@@ -112,10 +121,16 @@ fn timed_lock_menu_submits_only_one_request() {
 fn guard_and_week_are_drafts_until_saved() {
     let mut h = Harness::new(vec2(930., 630.));
     h.click("策略");
+    h.click("高级参数");
+    assert_eq!(h.app.report, Report::Advanced);
+    h.click("返回策略");
+    h.click("七天对照");
+    assert_eq!(h.app.report, Report::Week);
     h.click("开始七天对照");
     assert!(h.app.draft.strategy.trial_until > now() + 604700);
     assert_eq!(h.app.cfg.strategy.trial_until, 0);
     h.click("停止对照");
+    h.click("返回策略");
     h.click("稳定优先");
     h.click("连接保护");
     assert!(h.app.draft.guard() && !h.app.cfg.guard());
@@ -138,14 +153,22 @@ fn all_pages_in_narrow_and_normal_windows() {
         assert_eq!(h.app.page, 1);
         h.click("详情");
         assert!(h.app.node_detail.is_some());
-        h.click("关闭");
+        h.click("×");
         assert!(h.app.node_detail.is_none());
         h.click("分析");
         assert_eq!(h.app.page, 2);
-        h.click("美国 3");
-        assert_eq!(h.app.hidden.len(), 3);
-        h.click("全部对比");
+        // The legend toggles a series. The health table below it solos a node.
         assert!(h.app.hidden.is_empty());
+        h.click("美国 3");
+        assert!(h.app.hidden.contains("美国 3"));
+        assert_eq!(h.app.hidden.len(), 1);
+        h.click("全部对比");
+        if size.y > 800. {
+            h.click_last("美国 3");
+            assert_eq!(h.app.hidden.len(), 3);
+            assert!(!h.app.hidden.contains("美国 3"));
+            h.click("全部对比");
+        }
         h.click("15 分钟");
         assert_eq!(h.app.range, 0);
         h.click("记录");
@@ -160,14 +183,18 @@ fn all_pages_in_narrow_and_normal_windows() {
         assert_eq!(h.app.cfg.strategy.mode, Mode::Stable);
         h.click("运行对照");
         assert!(h.app.sim.is_some());
+        assert_eq!(h.app.report, Report::Simulation);
+        h.click("返回编辑");
+        assert_eq!(h.app.report, Report::Main);
+        assert_eq!(h.app.draft.strategy.mode, Mode::Fastest);
         h.click("撤销编辑");
         assert_eq!(h.app.cfg, h.app.draft);
         h.click("设置");
         assert_eq!(h.app.page, 5);
         h.app.capture = true;
-        h.click("深色主题");
+        h.click("暗夜");
         assert!(h.app.dark);
-        h.click("浅色主题");
+        h.click("雾蓝");
         assert!(!h.app.dark);
         h.click("总览");
         assert_eq!(h.app.page, 0);
@@ -198,7 +225,11 @@ fn controls_emit_only_the_requested_action() {
     h.click("节点");
     h.click("切换");
     h.no_command();
-    h.click("确认");
+    h.click("×");
+    assert!(h.app.confirm.is_none());
+    h.no_command();
+    h.click("切换");
+    h.click("确认切换");
     assert!(
         matches!(h.cmds.try_recv(),Ok(Cmd::Call(Request::Switch{from,to})) if from=="美国 2" && to=="美国 1")
     );
@@ -219,7 +250,7 @@ fn switching_and_saving_require_confirmation() {
     h.click("保存并应用");
     assert!(matches!(h.app.confirm, Some(Request::Save { .. })));
     h.no_command();
-    h.click("确认");
+    h.click("确认应用");
     assert!(matches!(
         h.cmds.try_recv(),
         Ok(Cmd::Call(Request::Save { .. }))
@@ -235,6 +266,7 @@ fn browsing_never_edits_live_order_or_switches_nodes() {
     h.click("优先节点   2");
     assert!(!h.app.folded[0]);
     h.click("节点");
+    h.click("名单顺序");
     h.click("延迟优先");
     assert_eq!(h.app.node_sort, 1);
     h.click("异常");
@@ -317,4 +349,110 @@ fn inspecting_a_different_node_preserves_lock_target_until_ack() {
         Ok(Cmd::Call(Request::Lock(true)))
     ));
     assert!(h.frame(vec![]).iter().any(|(x, _)| x == "正在锁定…"));
+}
+
+#[test]
+fn motion_tracks_events_and_respects_static_mode() {
+    let ctx = eframe::egui::Context::default();
+    let frame = |time: f64, level: u8, key: usize| {
+        let mut value = 0.;
+        let _ = ctx.run(
+            eframe::egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |ctx| {
+                ctx.data_mut(|d| d.insert_temp(eframe::egui::Id::new("motion-level"), level));
+                value = super::style::reveal(ctx, "test", key, 0.4);
+            },
+        );
+        value
+    };
+    assert_eq!(frame(0., 2, 1), 0.);
+    assert!((0.5..1.).contains(&frame(0.2, 2, 1)));
+    assert_eq!(frame(0.3, 2, 2), 0.);
+    assert_eq!(frame(0.8, 2, 2), 1.);
+    assert_eq!(frame(0.9, 0, 3), 1.);
+    assert_eq!(frame(1., 1, 4), 0.);
+    assert_eq!(frame(1.17, 1, 4), 1.);
+}
+
+#[test]
+fn appearance_choices_are_independent() {
+    let mut h = Harness::new(vec2(1120., 682.));
+    h.app.capture = true;
+    h.click("设置");
+    h.click("暗夜");
+    h.click("等宽数字");
+    h.click("经典卡片");
+    assert_eq!(h.app.theme_id, 2);
+    assert_eq!(h.app.tray_options.digits, 2);
+    assert_eq!(h.app.tray_options.layout, 1);
+    h.click("暖白");
+    assert_eq!(h.app.theme_id, 3);
+    assert_eq!(h.app.tray_options.theme, 0);
+    h.click("双栏");
+    h.click("总览");
+    assert_eq!(h.app.tray_options.layout, 0);
+    h.no_command();
+}
+
+#[test]
+fn report_navigation_preserves_filters_and_does_not_switch_nodes() {
+    for size in [vec2(930., 630.), vec2(1120., 682.)] {
+        let mut h = Harness::new(size);
+        h.click("分析");
+        h.click("6 小时");
+        h.click("稳定性排名");
+        assert!(h.app.report == Report::Ranking);
+        h.click("返回分析");
+        h.click("采样覆盖与快速复核  ›");
+        assert!(h.app.report == Report::Samples);
+        h.click("返回分析");
+        assert_eq!(h.app.range, 2);
+        h.click("记录");
+        h.click("自动");
+        h.click("切后收益");
+        assert!(h.app.report == Report::Outcomes);
+        h.click("返回切换记录");
+        assert_eq!(h.app.filter, 1);
+        h.click("节点");
+        h.click("详情");
+        h.click("24 小时");
+        assert_eq!(h.app.range, 3);
+        h.click("×");
+        assert!(h.app.node_detail.is_none());
+        assert_eq!(h.app.state.current, "美国 2");
+        h.no_command();
+    }
+}
+
+#[test]
+fn setting_switches_do_not_issue_monitor_commands() {
+    for size in [vec2(930., 630.), vec2(1120., 682.)] {
+        let mut h = Harness::new(size);
+        h.app.capture = true;
+        h.click("设置");
+        h.click("托盘与 Mini");
+        let original = h.app.tray_options.clone();
+        h.click("检测倒计时");
+        assert_ne!(h.app.tray_options.countdown, original.countdown);
+        h.click("节点趋势图");
+        assert_ne!(h.app.tray_options.trends, original.trends);
+        h.click("通知");
+        h.click("提示声音");
+        assert_ne!(h.app.tray_options.sound, original.sound);
+        h.no_command();
+    }
+}
+
+#[test]
+fn week_status_opens_directly_from_dashboard() {
+    let mut h = Harness::new(vec2(1120., 682.));
+    h.app.cfg.strategy.trial_until = now() + 86400;
+    h.app.draft = h.app.cfg.clone();
+    h.click("查看七天对照");
+    assert_eq!(h.app.report, Report::Week);
+    assert_eq!(h.app.page, 4);
+    h.no_command();
 }
