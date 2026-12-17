@@ -159,24 +159,35 @@ fn native_key(ui: &mut Ui, c: Colors, rect: Rect, i: usize, zoom: bool) {
     };
     let res = ui.interact(rect, Id::new(("window-controls", i)), Sense::click());
     let p = ui.painter();
-    let pos = rect.center();
-    let over = res.hovered() || res.has_focus() || (i == 1 && MAX_HOVER.with(Cell::get));
-    if over {
-        p.rect_filled(
-            rect,
-            0,
-            if i == 2 {
-                rgb(0xcf3448)
-            } else {
-                c.nav.lerp_to_gamma(c.text, 0.11)
-            },
+    // Keep the native resize / Snap Layout zones. Limit the painted state
+    // to an inset tile rather than filling the entire drag bar.
+    let pressed = res.is_pointer_button_down_on();
+    let over = res.hovered() || (i == 1 && MAX_HOVER.with(Cell::get));
+    let t = if motion(ui.ctx()) == 0 {
+        if over { 1. } else { 0. }
+    } else {
+        ui.ctx()
+            .animate_bool_with_time(res.id.with("tile"), over, 0.12)
+    };
+    let pos = rect.center() + vec2(0., if pressed { 1. } else { 0. });
+    let tile =
+        Rect::from_center_size(rect.center(), vec2(38., 34.)).shrink(if pressed { 1. } else { 0. });
+    let accent = if i == 2 { c.bad } else { c.text };
+    let tint = if i == 2 { 0.17 } else { 0.095 };
+    p.rect_filled(
+        tile,
+        9,
+        c.bg.lerp_to_gamma(accent, if pressed { tint + 0.10 } else { tint * t }),
+    );
+    if res.has_focus() {
+        p.rect_stroke(
+            tile,
+            9,
+            (1., if i == 2 { c.bad } else { c.accent }),
+            StrokeKind::Inside,
         );
     }
-    let col = if over && i == 2 {
-        Color32::WHITE
-    } else {
-        c.text
-    };
+    let col = c.muted.lerp_to_gamma(c.text, 0.60).lerp_to_gamma(accent, t);
     let line = |x, y, u, v| {
         p.line_segment([pos + vec2(x, y), pos + vec2(u, v)], (1.2, col));
     };

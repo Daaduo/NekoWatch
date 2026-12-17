@@ -115,7 +115,7 @@ impl App {
         ui.spacing_mut().interact_size.y = 26.;
         let row_height = ((ui.available_height() - if compact { 62. } else { 82. }) / 4.)
             .clamp(29., if tall { 94. } else { 46. });
-        ScrollArea::vertical()
+        vertical_scroll()
             .id_salt("watch-list")
             .max_height(ui.available_height().max(175.))
             .show(ui, |ui| {
@@ -768,7 +768,7 @@ impl App {
         let left = (width * 0.314).clamp(236., 365.);
         let gap = if width < 900. { 30. } else { 50. };
         let right = width - left - gap;
-        let h = (ui.ctx().screen_rect().height() - 113.).max(435.);
+        let h = ui.available_height();
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(vec2(left, h), Layout::top_down(Align::Min), |ui| {
@@ -811,14 +811,16 @@ impl App {
                     self.screen(1);
                 }
             });
-            ui.allocate_ui_with_layout(vec2(right, 0.), Layout::top_down(Align::Min), |ui| {
+            ui.allocate_ui_with_layout(vec2(right, h), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(right);
-                ui.spacing_mut().item_spacing.x = 8.;
+                ui.spacing_mut().item_spacing = vec2(8., if h < 620. { 6. } else { 10. });
                 ui.add_space(6.);
                 self.header(ui);
                 self.reading(ui, false);
                 ui.add_space(4.);
-                self.chart(ui, false);
+                // The plot fills the space left after the status, legend and last switch.
+                let footer = recent_height(ui) + 6. + 2. * ui.spacing().item_spacing.y;
+                self.chart(ui, false, footer);
                 ui.add_space(5.);
                 rule(ui, c);
                 let list: Vec<_> = self
@@ -864,7 +866,7 @@ impl App {
             let chart =
                 ui.allocate_ui_with_layout(vec2(main, 0.), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(main);
-                    self.chart(ui, false);
+                    self.chart(ui, false, 0.);
                 });
             let h = chart.response.rect.height();
             ui.allocate_ui_with_layout(vec2(side, h), Layout::top_down(Align::Min), |ui| {
@@ -949,6 +951,14 @@ pub fn delta(r: &Record) -> Option<i64> {
     let to = *r.values.get(&r.current)?;
     (from > 0 && to > 0).then_some(i64::from(from) - i64::from(to))
 }
+fn recent_height(ui: &Ui) -> f32 {
+    if ui.ctx().screen_rect().height() < 735. {
+        38.
+    } else {
+        43.
+    }
+}
+
 pub fn event_list(
     ui: &mut Ui,
     c: Colors,
@@ -957,7 +967,6 @@ pub fn event_list(
     history: &[Record],
 ) -> Option<Record> {
     let mut clicked = None;
-    let tight = ui.ctx().screen_rect().height() < 735.;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.;
         let mut date = String::new();
@@ -1003,11 +1012,7 @@ pub fn event_list(
             let (a, res) = ui.allocate_exact_size(
                 vec2(
                     ui.available_width(),
-                    if brief {
-                        if tight { 38. } else { 43. }
-                    } else {
-                        47.
-                    },
+                    if brief { recent_height(ui) } else { 47. },
                 ),
                 Sense::click(),
             );

@@ -3,7 +3,7 @@ use chrono::{Local, NaiveDate, TimeZone};
 use data::{rate, stats};
 use egui_plot::{
     HLine, Line, LineStyle, MarkerShape, Plot, PlotBounds, PlotGeometry, PlotItem, PlotItemBase,
-    PlotTransform, Points, VLine,
+    PlotTransform, Points,
 };
 
 // Monotone cubic interpolation in screen space. Keep each measurement and flatten
@@ -301,14 +301,7 @@ impl App {
         let h = rows.partition_point(|r| r.at <= b);
         &rows[l.min(h)..h]
     }
-    pub(super) fn plot_height(&self, ui: &Ui) -> f32 {
-        let height = ui.ctx().screen_rect().height();
-        if self.tray_options.layout == 0 {
-            return (height - if height < 660. { 463. } else { 495. }).clamp(153., 400.);
-        }
-        (height - 597.).clamp(157., 400.)
-    }
-    pub fn chart(&mut self, ui: &mut Ui, detail: bool) {
+    pub fn chart(&mut self, ui: &mut Ui, detail: bool, footer: f32) {
         let c = self.c;
         let multi = detail || self.compare;
         let current = self.observed().to_owned();
@@ -518,8 +511,15 @@ impl App {
             let x = |t: i64| (t - a) as f64;
             let height = if detail {
                 (ui.ctx().screen_rect().height() * 0.205).clamp(125., 212.)
+            } else if self.tray_options.layout == 0 {
+                let summary = if multi {
+                    ui.spacing().interact_size.y + ui.spacing().item_spacing.y
+                } else {
+                    0.
+                };
+                (ui.available_height() - footer - summary - 2.).max(96.)
             } else {
-                self.plot_height(ui)
+                (ui.ctx().screen_rect().height() - 597.).clamp(157., 400.)
             };
             let reset = std::mem::take(&mut self.reset_plot);
             let rows = self.visible();
@@ -649,21 +649,6 @@ impl App {
                         .color(c.warn.gamma_multiply(0.46))
                         .allow_hover(false),
                 );
-                for r in rows
-                    .iter()
-                    .rev()
-                    .filter(|r| {
-                        r.switched() && (multi || r.before == current || r.current == current)
-                    })
-                    .take(300)
-                {
-                    p.vline(
-                        VLine::new(format!("切换 {}", r.at), x(r.at))
-                            .style(LineStyle::dotted_loose())
-                            .color(c.muted.gamma_multiply(0.43))
-                            .allow_hover(false),
-                    );
-                }
                 for n in &names {
                     if multi && self.hidden.contains(n) {
                         continue;
@@ -714,7 +699,7 @@ impl App {
                         );
                     }
                 }
-                if self.capture {
+                if self.capture || !p.response().hovered() {
                     return None;
                 }
                 let pt = p.pointer_coordinate()?;
@@ -727,11 +712,6 @@ impl App {
                 if time.abs_diff(snap.at) > snap.interval / 2 + 5 {
                     return None;
                 }
-                p.vline(
-                    VLine::new("指针", x(snap.at))
-                        .color(c.muted)
-                        .allow_hover(false),
-                );
                 Some(snap)
             });
             ui.visuals_mut().override_text_color = previous_text;
@@ -809,8 +789,10 @@ impl App {
                             tr.position_from_point_x(x(r.at)),
                             tr.position_from_point_y(v.into()),
                         );
-                        p.circle_filled(pos, 4.5, c.surface);
-                        p.circle_filled(pos, 3., line_color(n));
+                        let ink = line_color(n);
+                        p.circle_filled(pos, 8., ink.gamma_multiply(0.16));
+                        p.circle_filled(pos, 5., c.bg);
+                        p.circle_filled(pos, 3.5, ink);
                     }
                 }
                 result.response.clone().on_hover_ui_at_pointer(|ui| {
@@ -872,7 +854,7 @@ impl App {
                     small(ui, c, format!("阈值 {} ms", self.cfg.monitor.max_latency));
                 }
                 if multi {
-                    small(ui, c, "× 失败   竖线 切换");
+                    small(ui, c, "× 失败");
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !detail {
@@ -1094,7 +1076,7 @@ impl App {
                 });
             }
         });
-        self.chart(ui, true);
+        self.chart(ui, true, 0.);
         self.health(ui, &ranking);
     }
     fn samples(&self, ui: &mut Ui) {

@@ -362,7 +362,7 @@ impl Wizard {
                 ui.add_space(18.);
                 match self.step {
                     0 => {
-                        ScrollArea::vertical().show(ui, |ui| self.connection(ui, c));
+                        vertical_scroll().show(ui, |ui| self.connection(ui, c));
                     }
                     1 => self.nodes(ui, c),
                     _ => self.confirm(ui, c),
@@ -474,7 +474,7 @@ impl Wizard {
             if list.is_empty() {
                 small(ui, c, "没有匹配的节点");
             }
-            ScrollArea::vertical()
+            vertical_scroll()
                 .max_height((ui.available_height() - 15.).max(130.))
                 .auto_shrink([false, true])
                 .show_rows(ui, 34., list.len(), |ui, range| {
@@ -538,7 +538,7 @@ impl Wizard {
     }
     fn confirm(&mut self, ui: &mut Ui, c: Colors) {
         let cfg = &mut self.selection;
-        ScrollArea::vertical().show(ui, |ui| {
+        vertical_scroll().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.scope(|ui| {
                 ui.set_width(ui.available_width());

@@ -651,118 +651,122 @@ impl App {
     }
     fn header(&mut self, ui: &mut Ui) {
         let c = self.c;
+        let compact = ui.available_width() < 605.;
+        let measure_w = if compact { 104. } else { 122. };
+        let pause_w = if compact { 96. } else { 106. };
+        let lock_w = if compact { 110. } else { 130. };
+        let unlock = self.state.locked;
+        let gap = if compact { 6. } else { 9. };
+        let actions = measure_w
+            + gap
+            + lock_w
+            + if unlock { 0. } else { TIMER_WIDTH }
+            + if self.cfg.monitor.enabled {
+                pause_w + gap
+            } else {
+                0.
+            };
         ui.horizontal(|ui| {
-            if self.page == 0 {
-                let name = if self.state.current.is_empty() {
-                    "等待节点"
-                } else {
-                    &self.state.current
-                };
-                let w = (ui.available_width()
-                    - if ui.available_width() < 600. {
-                        427.
-                    } else {
-                        508.
-                    })
-                .clamp(86., 380.);
-                let galley = ui
-                    .painter()
-                    .layout_no_wrap(name.to_owned(), font(25.), c.text);
-                ui.add_sized(
-                    vec2(w.min(galley.size().x + 3.), 35.),
-                    Label::new(RichText::new(name).font(font(25.)))
-                        .truncate()
-                        .halign(Align::Min),
-                )
-                .on_hover_text(name);
-                let (status, col) = if self.state.paused {
-                    ("监测暂停", c.warn)
-                } else if !self.cfg.monitor.enabled {
-                    ("监测关闭", c.muted)
-                } else if self.stale() {
-                    ("上次在用", c.muted)
-                } else if self.state.locked {
-                    ("已锁定", c.accent)
-                } else if self.state.level > 0 {
-                    ("需关注", c.warn)
-                } else {
-                    ("当前在用", c.ok)
-                };
-                let t = reveal(ui.ctx(), "health", (&self.state.current, status), 0.22);
+            ui.spacing_mut().item_spacing.x = gap;
+            let current = &self.state.current;
+            let name = if current.is_empty() {
+                "等待节点"
+            } else {
+                current
+            };
+            let (status, col) = if self.state.paused {
+                ("监测暂停", c.warn)
+            } else if !self.cfg.monitor.enabled {
+                ("监测关闭", c.muted)
+            } else if self.stale() {
+                ("上次在用", c.muted)
+            } else if unlock {
+                ("已锁定", c.accent)
+            } else if self.state.level > 0 {
+                ("需关注", c.warn)
+            } else {
+                ("当前在用", c.ok)
+            };
+            let available = ui.available_width() - actions - gap - if self.busy { 32. } else { 0. };
+            let show_status = available >= 156.;
+            let name_width = (available - if show_status { 84. + gap } else { 0. }).max(50.);
+            let face = font(if compact { 21. } else { 25. });
+            let natural = ui
+                .painter()
+                .layout_no_wrap(name.to_owned(), face.clone(), c.text)
+                .size()
+                .x;
+            ui.add_sized(
+                [name_width.min(natural + 3.), 38.],
+                Label::new(RichText::new(name).font(face))
+                    .truncate()
+                    .halign(Align::Min),
+            )
+            .on_hover_text(format!("{name} · {status}"));
+            if show_status {
+                let t = reveal(ui.ctx(), "health", (current, status), 0.22);
                 ui.scope(|ui| {
                     ui.multiply_opacity(0.4 + 0.6 * t);
-                    if ui.available_width() > 527.
-                        || (ui.ctx().screen_rect().width() < 1050. && ui.available_width() > 496.)
-                    {
-                        tag(ui, c, status, col);
-                    }
+                    tag(ui, c, status, col);
                 });
-                if self.busy {
-                    pending(ui, c);
-                }
-            } else {
-                ui.label(RichText::new(PAGES[self.page]).font(font(20.)));
-                if matches!(self.page, 1 | 4 | 5) && self.cfg != self.draft {
-                    tag(ui, c, "未保存", c.warn);
-                }
+            }
+            if self.busy {
+                pending(ui, c);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(self.connected && !self.busy, |ui| {
-                    if self.page == 0 {
-                        if button(
-                            ui,
-                            c,
-                            if self.busy && !self.locking {
-                                "处理中…"
-                            } else {
-                                "立即测速"
-                            },
-                            true,
-                        ) {
-                            self.submit(Request::Measure);
-                        }
-                        if !self.state.locked && self.tray_options.layout == 0 {
+                    let measure = if self.busy && !self.locking {
+                        "处理中…"
+                    } else {
+                        "立即测速"
+                    };
+                    if action_button(ui, c, measure, ActionIcon::Measure, measure_w, true).clicked()
+                    {
+                        self.submit(Request::Measure);
+                    }
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.;
+                        if !unlock {
                             self.timer_menu(ui);
                         }
                         let name = &self.state.current;
-                        let short = if name.chars().count() > 6 {
-                            format!("{}…", name.chars().take(5).collect::<String>())
-                        } else {
-                            name.clone()
-                        };
                         let label = if self.locking {
                             "正在锁定…".to_owned()
-                        } else if self.state.locked {
+                        } else if unlock {
                             "解除锁定".into()
+                        } else if name.is_empty() {
+                            "锁定节点".into()
                         } else {
-                            format!("锁定 {short}")
+                            format!("锁定 {name}")
                         };
-                        let unlock = self.state.locked;
+                        let tip = if unlock {
+                            "解除锁定，允许自动切换".to_owned()
+                        } else {
+                            format!("在用节点 {name} · 锁定至后台退出")
+                        };
+                        let kind = if unlock {
+                            ActionIcon::Unlock
+                        } else {
+                            ActionIcon::Lock
+                        };
                         if ui
-                            .add_enabled(
-                                unlock || !name.is_empty(),
-                                Button::new(label)
-                                    .min_size(vec2(112., 38.))
-                                    .fill(if unlock { c.tint } else { c.soft })
-                                    .stroke(Stroke::NONE),
-                            )
-                            .on_hover_text(format!("在用节点 {name} · 锁定至后台退出"))
+                            .add_enabled_ui(unlock || !name.is_empty(), |ui| {
+                                action_button(ui, c, &label, kind, lock_w, false)
+                            })
+                            .inner
+                            .on_hover_text(tip)
                             .clicked()
                         {
                             self.submit(Request::Lock(!unlock));
                         }
-                        if self.cfg.monitor.enabled
-                            && button(
-                                ui,
-                                c,
-                                if self.state.paused {
-                                    "恢复监测"
-                                } else {
-                                    "暂停监测"
-                                },
-                                false,
-                            )
-                        {
+                    });
+                    if self.cfg.monitor.enabled {
+                        let (label, kind) = if self.state.paused {
+                            ("恢复监测", ActionIcon::Play)
+                        } else {
+                            ("暂停监测", ActionIcon::Pause)
+                        };
+                        if action_button(ui, c, label, kind, pause_w, false).clicked() {
                             self.submit(Request::Pause(!self.state.paused));
                         }
                     }
@@ -1181,7 +1185,7 @@ impl App {
                 if self.report != Report::Main && ctx.input(|i| i.key_pressed(Key::Escape)) {
                     self.report = Report::Main;
                 }
-                ScrollArea::vertical()
+                vertical_scroll()
                     .id_salt((
                         "page",
                         self.page,
@@ -1217,7 +1221,9 @@ impl App {
                             4 => self.policy(ui),
                             _ => self.settings(ui),
                         }
-                        ui.add_space(12.);
+                        if self.page != 0 || self.tray_options.layout != 0 {
+                            ui.add_space(12.);
+                        }
                     });
             });
         self.dialog(ctx);

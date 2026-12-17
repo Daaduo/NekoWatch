@@ -101,7 +101,7 @@ impl App {
                             .hint_text("搜索节点名称"),
                     );
                 }
-                ScrollArea::vertical()
+                vertical_scroll()
                     .id_salt(("items", node))
                     .max_height(h - if node { 141. } else { 42. })
                     .show(ui, |ui| {
@@ -1039,7 +1039,7 @@ impl App {
         );
         if !r.values.is_empty() {
             ui.collapsing("查看当轮全部节点", |ui| {
-                ScrollArea::vertical()
+                vertical_scroll()
                     .max_height((ui.ctx().screen_rect().height() - 460.).clamp(96., 254.))
                     .id_salt("event_samples")
                     .show(ui, |ui| {

@@ -92,19 +92,45 @@ impl App {
         ui.add_enabled_ui(
             self.connected && !self.busy && !self.state.busy && !self.state.current.is_empty(),
             |ui| {
-                ui.menu_button("定时", |ui| {
-                    title(ui, "定时锁定");
-                    small(ui, c, format!("在用节点  {}", self.state.current));
-                    for m in [15, 30, 60] {
-                        if ui.button(format!("锁定 {m} 分钟")).clicked() {
-                            ui.close();
-                            self.submit(Request::LockFor(m));
+                let resp = action_button(ui, c, "定时", ActionIcon::Timer, TIMER_WIDTH, false)
+                    .on_hover_text("定时锁定");
+                Popup::menu(&resp)
+                    .align(RectAlign::BOTTOM_END)
+                    .gap(6.)
+                    .frame(
+                        Frame::popup(ui.style())
+                            .inner_margin(10)
+                            .corner_radius(10)
+                            .fill(c.surface),
+                    )
+                    .show(|ui| {
+                        ui.set_width(170.);
+                        ui.spacing_mut().item_spacing = vec2(6., 4.);
+                        ui.spacing_mut().button_padding = vec2(10., 6.);
+                        title(ui, "定时锁定");
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!("在用节点  {}", self.state.current))
+                                    .color(c.muted)
+                                    .size(12.5),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&self.state.current);
+                        for m in [15, 30, 60] {
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 32.],
+                                    Button::new(format!("锁定 {m} 分钟")),
+                                )
+                                .clicked()
+                            {
+                                ui.close();
+                                self.submit(Request::LockFor(m));
+                            }
                         }
-                    }
-                    small(ui, c, "保留测速，暂停自动切换");
-                })
-                .response
-                .on_hover_text("定时锁定");
+                        small(ui, c, "保留测速，暂停自动切换");
+                    });
             },
         );
     }
@@ -122,15 +148,12 @@ impl App {
                     "本次运行已锁定".into()
                 };
                 tag(ui, c, &label, c.warn);
-            } else {
-                if self.tray_options.layout != 0 {
-                    self.timer_menu(ui);
-                }
             }
             if !self.stale() {
                 if !self.state.next_check.is_empty() {
                     tag(ui, c, &self.state.next_check, c.warn);
-                } else if !self.state.locked
+                } else if self.tray_options.layout != 0
+                    && !self.state.locked
                     && self.state.level == 0
                     && (self.state.status.contains("正常") || self.preview)
                     && self.state.last.as_ref().is_some_and(|r| {

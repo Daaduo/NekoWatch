@@ -17,6 +17,10 @@ pub struct Colors {
     pub warn: Color32,
     pub bad: Color32,
 }
+// Keep long lists and compact windows scrollable without floating tracks over controls.
+pub fn vertical_scroll() -> ScrollArea {
+    ScrollArea::vertical().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+}
 pub fn rgb(x: u32) -> Color32 {
     Color32::from_rgb((x >> 16) as u8, (x >> 8) as u8, x as u8)
 }
@@ -242,75 +246,154 @@ pub fn title(ui: &mut Ui, label: &str) {
 pub fn small(ui: &mut Ui, c: Colors, label: impl Into<String>) {
     ui.label(RichText::new(label).color(c.muted).size(12.5));
 }
+pub const TIMER_WIDTH: f32 = 60.;
+#[derive(Clone, Copy, PartialEq)]
+pub enum ActionIcon {
+    Measure,
+    Pause,
+    Play,
+    Lock,
+    Unlock,
+    Timer,
+}
+
+// The lock and duration actions share one surface, but remain independent
+// keyboard targets. Keep the labels intact for assistive technology.
+pub fn action_button(
+    ui: &mut Ui,
+    c: Colors,
+    label: &str,
+    kind: ActionIcon,
+    width: f32,
+    primary: bool,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 38.), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    let p = ui.painter();
+    let pressed = resp.is_pointer_button_down_on();
+    let active = kind == ActionIcon::Timer && Popup::menu(&resp).is_open();
+    let hover = if active || pressed {
+        1.
+    } else {
+        hover_amount(ui, &resp)
+    };
+    let ink = if primary {
+        c.on_accent
+    } else if kind == ActionIcon::Unlock {
+        c.accent
+    } else {
+        c.text.lerp_to_gamma(c.accent, hover)
+    };
+    let base = if primary {
+        c.action()
+    } else if kind == ActionIcon::Unlock {
+        c.tint
+    } else {
+        c.soft
+    };
+    let over = if primary {
+        base.lerp_to_gamma(c.bg, 0.14)
+    } else {
+        c.tint
+    };
+    let mut corners = CornerRadius::same(9);
+    if kind == ActionIcon::Lock {
+        corners.ne = 0;
+        corners.se = 0;
+    }
+    if kind == ActionIcon::Timer {
+        corners.nw = 0;
+        corners.sw = 0;
+    }
+    let fill = base.lerp_to_gamma(over, hover);
+    p.rect_filled(
+        rect,
+        corners,
+        if pressed {
+            fill.lerp_to_gamma(c.text, 0.08)
+        } else {
+            fill
+        },
+    );
+    if kind == ActionIcon::Timer {
+        p.vline(
+            rect.left() + 0.5,
+            rect.shrink(10.).y_range(),
+            (1., c.muted.gamma_multiply(0.32)),
+        );
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, corners, (1., c.accent), StrokeKind::Inside);
+    }
+    let mut job = eframe::egui::text::LayoutJob::simple_singleline(
+        label.into(),
+        FontId::proportional(14.),
+        ink,
+    );
+    let timer = kind == ActionIcon::Timer;
+    let icon_w = if timer { 16. } else { 22. };
+    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(width - icon_w - 12.);
+    let galley = p.layout_job(job);
+    let galley = if kind == ActionIcon::Lock && galley.elided {
+        p.layout_no_wrap("锁定节点".into(), FontId::proportional(14.), ink)
+    } else {
+        galley
+    };
+    let start = rect.center()
+        - vec2(
+            (galley.size().x + icon_w) * 0.5,
+            if pressed { -1. } else { 0. },
+        );
+    let pos = start + vec2(if timer { galley.size().x + 11. } else { 7. }, 0.);
+    p.galley(
+        start + vec2(if timer { 0. } else { icon_w }, -galley.size().y / 2.),
+        galley,
+        ink,
+    );
+    let path = |points: &[(f32, f32)]| {
+        p.add(Shape::line(
+            points.iter().map(|(x, y)| pos + vec2(*x, *y)).collect(),
+            Stroke::new(1.6_f32, ink),
+        ));
+    };
+    match kind {
+        ActionIcon::Measure => path(&[
+            (1., -7.),
+            (-5., 1.),
+            (-1., 1.),
+            (-1., 7.),
+            (6., -1.),
+            (1., -1.),
+            (1., -7.),
+        ]),
+        ActionIcon::Pause => {
+            path(&[(-3., -5.), (-3., 5.)]);
+            path(&[(3., -5.), (3., 5.)]);
+        }
+        ActionIcon::Lock | ActionIcon::Unlock => {
+            p.rect_stroke(
+                Rect::from_center_size(pos + vec2(0., 2.), vec2(11., 8.)),
+                2,
+                (1.4, ink),
+                StrokeKind::Middle,
+            );
+            path(&[
+                (-3., -2.),
+                (-3., -5.),
+                (-1., -7.),
+                (1., -7.),
+                (3., -5.),
+                (3., if kind == ActionIcon::Lock { -2. } else { -4. }),
+            ]);
+        }
+        ActionIcon::Timer => path(&[(-3., -1.5), (0., 1.5), (3., -1.5)]),
+        ActionIcon::Play => path(&[(-4., -6.), (5., 0.), (-4., 6.), (-4., -6.)]),
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
 pub fn button(ui: &mut Ui, c: Colors, label: &str, primary: bool) -> bool {
-    if matches!(
-        label,
-        "立即测速" | "锁定节点" | "解除锁定" | "暂停监测" | "恢复监测" | "运行对照"
-    ) {
-        let ink = if primary { c.on_accent } else { c.text };
-        let width = if label == "立即测速" && ui.ctx().screen_rect().width() >= 1050. {
-            134.
-        } else {
-            101.
-        };
-        let (rect, resp) = ui.allocate_exact_size(vec2(width, 38.), Sense::click());
-        let p = ui.painter();
-        let base = if primary { c.action() } else { c.soft };
-        let over = if primary {
-            base.lerp_to_gamma(c.bg, 0.16)
-        } else {
-            c.tint
-        };
-        let rect = rect.shrink(if resp.is_pointer_button_down_on() {
-            1.
-        } else {
-            0.
-        });
-        p.rect_filled(rect, 9, base.lerp_to_gamma(over, hover_amount(ui, &resp)));
-        if resp.has_focus() {
-            p.rect_stroke(rect, 9, (1., c.blue), StrokeKind::Inside);
-        }
-        let pos = rect.center() - vec2(34., 0.);
-        let path = |points: &[(f32, f32)]| {
-            p.add(Shape::line(
-                points.iter().map(|(x, y)| pos + vec2(*x, *y)).collect(),
-                Stroke::new(1.6_f32, ink),
-            ));
-        };
-        match label {
-            "立即测速" => path(&[
-                (1., -7.),
-                (-5., 1.),
-                (-1., 1.),
-                (-1., 7.),
-                (6., -1.),
-                (1., -1.),
-                (1., -7.),
-            ]),
-            "暂停监测" => {
-                path(&[(-3., -5.), (-3., 5.)]);
-                path(&[(3., -5.), (3., 5.)]);
-            }
-            "锁定节点" | "解除锁定" => {
-                p.rect_stroke(
-                    Rect::from_center_size(pos + vec2(0., 2.), vec2(11., 8.)),
-                    2,
-                    (1.4, ink),
-                    StrokeKind::Middle,
-                );
-                path(&[
-                    (-3., -2.),
-                    (-3., -5.),
-                    (-1., -7.),
-                    (1., -7.),
-                    (3., -5.),
-                    (3., if label == "锁定节点" { -2. } else { -4. }),
-                ]);
-            }
-            _ => path(&[(-4., -6.), (5., 0.), (-4., 6.), (-4., -6.)]),
-        }
-        text(p, pos.x + 14., pos.y, Align2::LEFT_CENTER, label, 14., ink);
-        return resp.on_hover_cursor(CursorIcon::PointingHand).clicked();
+    if label == "运行对照" {
+        return action_button(ui, c, label, ActionIcon::Play, 106., primary).clicked();
     }
     let text = RichText::new(label).color(if primary { c.on_accent } else { c.text });
     ui.add(

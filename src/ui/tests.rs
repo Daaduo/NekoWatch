@@ -106,6 +106,58 @@ impl Harness {
     }
 }
 #[test]
+fn split_overview_fits_actions_and_last_switch_without_scrolling() {
+    for (size, compare) in [vec2(930., 630.), vec2(1120., 682.), vec2(1250., 830.)]
+        .into_iter()
+        .flat_map(|s| [(s, false), (s, true)])
+    {
+        let mut h = Harness::new(size);
+        h.app.compare = compare;
+        h.app.cfg.strategy.trial_until = now() + 86400;
+        h.app.draft = h.app.cfg.clone();
+        for _ in 0..4 {
+            h.frame(vec![]);
+        }
+        let positions = |labels: &[(String, Pos2)], label: &str| {
+            labels
+                .iter()
+                .find(|(s, _)| s == label)
+                .unwrap_or_else(|| panic!("{size:?}: missing {label}"))
+                .1
+        };
+        let labels = h.frame(vec![]);
+        let action = positions(&labels, "立即测速");
+        let mut prev = 0.;
+        for label in ["暂停监测", "锁定 美国 2", "定时", "立即测速"] {
+            let p = positions(&labels, label);
+            assert!(
+                (p.y - action.y).abs() < 1. && p.x > prev && p.x < size.x,
+                "{size:?}: {label} {p:?}"
+            );
+            prev = p.x;
+        }
+        let last = positions(&labels, "连续两轮超限");
+        assert!(last.y < size.y - 14. && last.y > positions(&labels, "查看七天对照").y);
+        h.frame(vec![
+            Event::PointerMoved(pos2(size.x - 60., 200.)),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0., -120.),
+                modifiers: Modifiers::default(),
+            },
+        ]);
+        for _ in 0..5 {
+            h.frame(vec![]);
+        }
+        let after = positions(&h.frame(vec![]), "立即测速");
+        assert!(
+            (after.y - action.y).abs() < 0.5,
+            "{size:?}: {action:?} -> {after:?}"
+        );
+    }
+}
+
+#[test]
 fn timed_lock_menu_submits_only_one_request() {
     let mut h = Harness::new(vec2(930., 630.));
     h.click("定时");
