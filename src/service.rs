@@ -26,7 +26,7 @@ pub struct Service {
 
 pub fn save(home: &Path, old: &Config, c: &Config) -> Result<()> {
     ensure!(old.clash == c.clash, "禁止更改管理范围");
-    let file = home.join("config.toml");
+    let file = Config::file_for(home, &old.clash.profile)?;
     let raw = fs::read_to_string(&file)?;
     ensure!(Config::parse(&raw)? == *old, "配置已在外部更新，请重新加载");
     let mut doc = raw
@@ -56,17 +56,31 @@ pub fn save(home: &Path, old: &Config, c: &Config) -> Result<()> {
     }
     let content = doc.to_string();
     ensure!(Config::parse(&content)? == *c, "配置校验失败");
-    let tmp = home.join("config.toml.next");
+    let tmp = file.with_extension("toml.next");
     fs::write(&tmp, content)?;
     ensure!(
         fs::read_to_string(&file)? == raw,
         "配置同时被修改，已取消保存"
     );
-    fs::write(home.join("config.toml.bak"), raw)?;
+    fs::write(file.with_extension("toml.bak"), raw)?;
     fs::rename(tmp, file)?;
     Ok(())
 }
 impl Service {
+    pub fn bind(&mut self, id: &str, name: String, pending: bool) {
+        self.view = Snapshot {
+            profile: id.to_owned(),
+            profile_name: name,
+            needs_setup: pending,
+            revision: self.view.revision + 1,
+            issue: std::mem::take(&mut self.view.issue),
+            ..Default::default()
+        };
+        self.last_clean = 0;
+        self.history = Default::default();
+        self.last_switch = None;
+        self.alerts.clear();
+    }
     pub fn unlock_if_due(&mut self, ctrl: &Control, cfg: Option<&Config>, at: i64) {
         if self.view.locked && self.view.lock_until > 0 && at >= self.view.lock_until {
             self.view.locked = false;
@@ -92,7 +106,7 @@ impl Service {
             s.db = Db::open(&home.data, true)
                 .map_err(|e| s.view.issue = format!("{e}"))
                 .ok();
-            if let Ok(c) = Config::load(&home.data)
+            if let Ok(c) = Config::active(&home.data)
                 && !c.needs_profile()
             {
                 s.event(&c, "系统", "后台启动");
@@ -203,7 +217,7 @@ impl Service {
         if now() - self.last_clean > 3600 {
             self.last_clean = now();
             if let Some(db) = &self.db
-                && let Err(e) = db.cleanup(c.strategy.retention)
+                && let Err(e) = db.cleanup(&c.clash.profile, c.strategy.retention)
             {
                 self.view.issue = e.to_string();
             }
@@ -221,10 +235,27 @@ impl Service {
         if matches!(req, Request::Read) {
             return Ok(String::new());
         }
-        let c = Config::load(home)?;
+        let c = if self.off {
+            Config::load(home)?
+        } else {
+            Config::active(home)?
+        };
+        let req = match req {
+            Request::Scoped { target, action } => {
+                ensure!(
+                    target == c.clash
+                        && self.view.profile == target.profile
+                        && !self.view.needs_setup,
+                    "订阅或策略组已改变，请重新操作"
+                );
+                *action
+            }
+            other if self.off => other,
+            _ => anyhow::bail!("请使用同版本管理端重新操作"),
+        };
         ensure!(!c.needs_profile(), "请在 data/config.toml 填写订阅 ID");
         match req {
-            Request::Read => Ok(String::new()),
+            Request::Read | Request::Scoped { .. } => anyhow::bail!("无效操作"),
             Request::Pause(val) => {
                 if ctrl.paused.load(SeqCst) != val {
                     ctrl.toggle();
@@ -266,6 +297,10 @@ impl Service {
                     let names = Api::connect(&c).await?.nodes(&c).await?;
                     ensure!(new.names().all(|n| names.contains(n)), "请先移除已失效节点");
                 }
+                ensure!(
+                    Config::active(home)? == *old,
+                    "订阅或配置已变更，请重新加载"
+                );
                 save(home, &old, &new)?;
                 ctrl.wake();
                 Ok("配置已保存，后台正在应用".into())
@@ -294,7 +329,7 @@ impl Service {
                 }
                 let result = api
                     .change(&c, &state, &to, || {
-                        !ctrl.quit.load(SeqCst) && Config::load(home).is_ok_and(|x| x == c)
+                        !ctrl.quit.load(SeqCst) && Config::active(home).is_ok_and(|x| x == c)
                     })
                     .await;
                 ctrl.wake();

@@ -95,7 +95,13 @@ pub fn connect(
                         }
                         offline = false;
                         rev = r.state.revision;
-                        current = Config::load(&home.data).ok();
+                        current = if r.state.needs_setup {
+                            Some(clash_node_watch::config::defaults())
+                        } else {
+                            Config::for_profile(&home.data, &r.state.profile)
+                                .ok()
+                                .flatten()
+                        };
                         if !matches!(req, Request::Read) {
                             let _ = tx.send(Update::Message(r.ok, r.reply));
                         }
@@ -119,9 +125,15 @@ pub fn connect(
             } else {
                 offline = true;
             }
-            let c = current
-                .or_else(|| Config::load(&home.data).ok())
-                .unwrap_or_else(clash_node_watch::config::defaults);
+            let c = if preview {
+                Config::load(&home.data).unwrap_or_else(|_| clash_node_watch::config::defaults())
+            } else if let Some(c) = current.filter(|c| !c.needs_profile()) {
+                c
+            } else {
+                key = Some((span, rev, now() / 60, String::new()));
+                ctx.request_repaint();
+                continue;
+            };
             let new_key = (span, rev, now() / 60, c.clash.profile.clone());
             if key.as_ref() != Some(&new_key) {
                 let read = || -> Result<_> {

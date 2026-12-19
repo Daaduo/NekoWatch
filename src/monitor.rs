@@ -201,7 +201,7 @@ impl Worker {
             self.service.view.available = state.available.clone();
         }
         let mut v = View {
-            title: format!("节点选择 · {now}"),
+            title: format!("{} · {now}", c.clash.group),
 
             level: 1,
             ..Default::default()
@@ -229,7 +229,7 @@ impl Worker {
             ""
         };
         ensure!(
-            self.control.active(id) && Config::load(&self.home.data).is_ok_and(|x| x == *c),
+            self.control.active(id) && Config::active(&self.home.data).is_ok_and(|x| x == *c),
             "设置已变化，放弃本轮测量"
         );
         ensure!(
@@ -319,7 +319,7 @@ impl Worker {
                 let before = now;
                 let result = api
                     .change(c, &state, &to, || {
-                        Config::load(&self.home.data).is_ok_and(|x| x == *c)
+                        Config::active(&self.home.data).is_ok_and(|x| x == *c)
                             && self.control.can_auto_switch(id)
                     })
                     .await;
@@ -375,7 +375,7 @@ impl Worker {
             suggest(c, &now, &samples, &self.service.view.quality).unwrap_or_default();
         self.service.view.current = now.clone();
         self.service.record(r);
-        v.title = format!("节点选择 · {now}  ·  {}", &stamp()[11..]);
+        v.title = format!("{} · {now}  ·  {}", c.clash.group, &stamp()[11..]);
         v.rows = describe(c, &samples, &now);
         let stat = format!(
             "\u{feff}更新时间  {}\r\n上次切换  {}\r\n\r\n{}\r\n",
@@ -427,7 +427,7 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
     let mode = if shadow {
         "只读验证启动"
     } else {
-        "监测启动  |  仅管理节点选择"
+        "监测启动  |  自动跟随 Clash 订阅"
     };
     let _ = log(
         &file,
@@ -435,7 +435,43 @@ pub async fn run(home: Paths, ctrl: Arc<Control>, shadow_rounds: Option<usize>) 
         &format!("NekoWatch {}  {mode}", clash_node_watch::VERSION),
     );
     while !ctrl.quit.load(SeqCst) {
-        let loaded = Config::load(&w.home.data);
+        // Resolve before each scheduler turn, not only on the (possibly hourly) probe.
+        let current = crate::clash::current_profile();
+        let profile = current.as_deref().unwrap_or_default().to_owned();
+        let resolved = current.and_then(|id| Config::for_profile(&w.home.data, &id));
+        let pending = matches!(resolved, Ok(None));
+        let loaded = resolved.and_then(|cfg| cfg.context("新订阅待配置，请打开管理窗口"));
+        let changed_group = previous
+            .as_ref()
+            .zip(loaded.as_ref().ok())
+            .is_some_and(|(a, b)| a.clash != b.clash);
+        if profile != w.service.view.profile
+            || pending != w.service.view.needs_setup
+            || changed_group
+        {
+            let label = if profile.is_empty() {
+                String::new()
+            } else {
+                crate::clash::profile_name(&profile)
+            };
+            w.service.bind(&profile, label, pending);
+            w.policy = Policy::default();
+            w.history = History::default();
+            w.trial = Trial::default();
+            w.next = None;
+            previous = None;
+            last_notice.clear();
+            due = Instant::now();
+            let mut local = ctrl.local.lock().unwrap();
+            local.alerts.clear();
+            local.result = None;
+            drop(local);
+            // Publish immediately, even if the upcoming probe is slow.
+            if !shadow {
+                w.service.view.status = "正在读取当前订阅".into();
+                w.service.publish(&ctrl, loaded.as_ref().ok().cloned(), 0);
+            }
+        }
         w.service.unlock_if_due(&ctrl, loaded.as_ref().ok(), unix());
         let id = ctrl.generation.load(SeqCst);
         let active_cfg = loaded.as_ref().ok().cloned();
@@ -580,4 +616,119 @@ async fn queued_locks_block_automatic_dispatch_during_probe() {
         };
         assert!(!tokio::join!(probe, intent).0);
     }
+}
+
+// Use a separate process so the test cannot change the user's or other tests'
+// APPDATA. There is deliberately no Mihomo pipe in the fixture.
+#[tokio::test]
+async fn follows_active_subscription_and_rejects_stale_actions() {
+    let Some(path) = std::env::var_os("NEKO_FOLLOW_TEST") else {
+        let root = std::env::temp_dir().join(format!("watch-follow-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("APPDATA", &root)
+            .env("NEKO_FOLLOW_TEST", &root)
+            .args([
+                "--exact",
+                "monitor::follows_active_subscription_and_rejects_stale_actions",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(result.success());
+        return;
+    };
+    let root = Path::new(&path);
+    assert!(
+        root.starts_with(std::env::temp_dir())
+            && root
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("watch-follow-")
+    );
+    assert_eq!(std::env::var_os("APPDATA").unwrap(), path);
+    let dir = root.join("io.github.clash-verge-rev.clash-verge-rev");
+    fs::create_dir(&dir).unwrap();
+    let home = Paths::for_app(&root.join("app"));
+    home.prepare().unwrap();
+    let mut a = crate::config::defaults();
+    a.clash.profile = "alpha".into();
+    a.monitor.enabled = true;
+    let mut b = a.clone();
+    b.clash.profile = "beta".into();
+    b.clash.group = "🚀节点选择".into();
+    b.monitor.interval = 120;
+    b.nodes.primary = vec!["X".into()];
+    b.nodes.backup = vec!["Y".into()];
+    fs::write(home.data.join("config.toml"), toml::to_string(&a).unwrap()).unwrap();
+    let ctrl = Arc::new(Control::default());
+    let select = |id: &str| {
+        fs::write(
+            dir.join("profiles.yaml"),
+            format!(
+                "current: {id}\nitems:\n- uid: alpha\n  name: 第一份\n- uid: beta\n  name: 第二份\n"
+            ),
+        )
+        .unwrap();
+        ctrl.wake();
+    };
+    select("alpha");
+    let exercise = async {
+        let wait_for = |id: &'static str, pending: bool| {
+            let ctrl = ctrl.clone();
+            async move {
+                loop {
+                    let state = ctrl.display.lock().unwrap().clone();
+                    if state.snapshot.profile == id
+                        && state.snapshot.needs_setup == pending
+                        && state.snapshot.status != "正在读取当前订阅"
+                    {
+                        return state;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
+        let lock = || Request::Scoped {
+            target: a.clash.clone(),
+            action: Box::new(Request::Lock(true)),
+        };
+        let first = wait_for("alpha", false).await;
+        assert_eq!(first.config, Some(a.clone()));
+        assert_eq!(first.snapshot.profile_name, "第一份");
+        assert!(ctrl.submit(lock()));
+        while !ctrl.display.lock().unwrap().snapshot.locked {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        select("beta");
+        let pending = wait_for("beta", true).await;
+        assert!(pending.config.is_none() && pending.history.is_empty() && !pending.snapshot.locked);
+        fs::create_dir(home.data.join("profiles")).unwrap();
+        let target = Config::file_for(&home.data, "beta").unwrap();
+        fs::write(&target, toml::to_string(&b).unwrap()).unwrap();
+        ctrl.wake();
+        assert_eq!(wait_for("beta", false).await.config, Some(b.clone()));
+        assert!(ctrl.submit(lock()));
+        while ctrl.local.lock().unwrap().busy {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!ctrl.local.lock().unwrap().result.as_ref().unwrap().0);
+        let mut next = b.clone();
+        next.monitor.interval = 180;
+        crate::service::save(&home.data, &b, &next).unwrap();
+        assert_eq!(Config::active(&home.data).unwrap(), next);
+        select("alpha");
+        assert_eq!(wait_for("alpha", false).await.config, Some(a.clone()));
+        select("beta");
+        assert_eq!(wait_for("beta", false).await.config, Some(next));
+        ctrl.stop();
+    };
+    let (worker, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(run(home.clone(), ctrl.clone(), None), exercise)
+    })
+    .await
+    .unwrap();
+    worker.unwrap();
 }

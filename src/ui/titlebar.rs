@@ -289,6 +289,22 @@ impl App {
                         14.,
                         c.muted,
                     );
+                    if !self.state.profile_name.is_empty() {
+                        let start = x + 394.;
+                        let width = edge - start - if self.cfg != self.draft { 90. } else { 22. };
+                        if width > 90. {
+                            let label =
+                                format!("{}  ·  {}", self.state.profile_name, self.cfg.clash.group);
+                            let mut job = eframe::egui::text::LayoutJob::simple_singleline(
+                                label,
+                                FontId::proportional(13.),
+                                c.muted,
+                            );
+                            job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(width);
+                            let g = p.layout_job(job);
+                            p.galley(pos2(start, mid - g.size().y / 2.), g, c.muted);
+                        }
+                    }
                     if self.cfg != self.draft {
                         text(
                             p,

@@ -287,6 +287,19 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("节点管理").font(font(22.)));
                 small(ui, c, format!("{} / 16", self.draft.names().count()));
+                if ui
+                    .add_enabled(
+                        !self.preview && self.connected && self.cfg == self.draft && !self.busy,
+                        Button::new("订阅设置").fill(c.soft).stroke(Stroke::NONE),
+                    )
+                    .on_hover_text("为当前订阅重新选择受控组和监测名单")
+                    .clicked()
+                {
+                    let mut w = setup::Wizard::new(self.cfg.clone(), false, ui.ctx());
+                    w.editing = true;
+                    w.expected = self.cfg.clash.profile.clone();
+                    self.wizard = Some(w);
+                }
                 ui.add_space((ui.available_width() - 355.).max(0.));
                 let mut names: Vec<_> = self
                     .state
@@ -1836,7 +1849,7 @@ impl App {
                 });
             ui.add_space(10.);
             if self.state.follows_group == Some(true) {
-                small(ui, c, "OpenAI 当前跟随节点选择，切换会影响新连接。");
+                small(ui, c, "OpenAI 当前跟随受控组，切换会影响新连接。");
             }
             use clash_node_watch::startup::{self, State as Boot};
             let startup_state = if self.capture && self.preview {
@@ -2105,8 +2118,10 @@ impl App {
             if button(ui, c, "查看运行日志", false) {
                 launch(&self.home.logs.join("monitor.log"));
             }
-            if button(ui, c, "打开配置文件", false) {
-                launch(&self.home.data.join("config.toml"));
+            if button(ui, c, "打开配置文件", false)
+                && let Ok(file) = Config::file_for(&self.home.data, &self.cfg.clash.profile)
+            {
+                launch(&file);
             }
             if button(ui, c, "打开启动文件夹", false)
                 && let Some(a) = std::env::var_os("APPDATA")

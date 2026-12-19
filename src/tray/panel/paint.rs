@@ -117,12 +117,25 @@ impl Sheet<'_> {
             col,
         );
     }
-    fn header(&mut self, h: Health, mode: &Mode, pinned: bool, theme: u8) {
+    fn header(&mut self, h: Health, mode: &Mode, pinned: bool, theme: u8, profile: &str) {
         let a = self.a;
         if *mode == Mode::List {
             self.c.logo([14., 9., 30., 30.], theme);
-            self.c
-                .text([51., 5., 145., 38.], "NekoWatch", 16, true, LEFT, a.fg);
+            if profile.is_empty() {
+                self.c
+                    .text([51., 5., 145., 38.], "NekoWatch", 16, true, LEFT, a.fg);
+            } else {
+                self.c
+                    .text([51., 2., 145., 22.], "NekoWatch", 15, true, LEFT, a.fg);
+                self.c.text(
+                    [51., 23., 146., 18.],
+                    &compact(profile, 20),
+                    11,
+                    false,
+                    LEFT,
+                    a.muted,
+                );
+            }
         } else {
             let back = self.hit([9., 6., 37., 36.], Action::Cancel);
             if back {
@@ -205,7 +218,13 @@ impl Sheet<'_> {
         let n = &v.current;
         let a = self.a;
         let limit = s.config.as_ref().map_or(500, |cfg| cfg.monitor.max_latency);
-        let name = if n.is_empty() { "等待节点" } else { n };
+        let name = if v.needs_setup {
+            "新订阅待配置"
+        } else if n.is_empty() {
+            "等待节点"
+        } else {
+            n
+        };
         let ink = if fresh(s) { a.accent } else { a.muted };
         self.c.fill([10., 47., 372., 150.], 12., a.bg);
         let active = self.hit([14., 51., 364., 104.], Action::Detail);
@@ -1071,6 +1090,14 @@ impl Sheet<'_> {
 }
 impl Panel {
     pub fn draw(&mut self, p: &Preferences, s: &DisplayState, busy: bool) {
+        if self.scope.as_ref() != s.config.as_ref().map(|c| &c.clash) {
+            self.scope = s.config.as_ref().map(|c| c.clash.clone());
+            self.mode = Mode::List;
+            self.pressed = None;
+            self.message = None;
+            self.hover = None;
+            self.page = 0;
+        }
         let height = self.height();
         let progress = self.transition();
         let Some(c) = self.canvas.as_mut() else {
@@ -1095,7 +1122,13 @@ impl Panel {
             height,
             busy,
         };
-        sheet.header(health(s), &self.mode, self.pinned, self.theme_id);
+        sheet.header(
+            health(s),
+            &self.mode,
+            self.pinned,
+            self.theme_id,
+            &s.snapshot.profile_name,
+        );
         match &self.mode {
             Mode::List => {
                 sheet.hero(s, p, self.message.as_ref());

@@ -15,6 +15,10 @@ pub(super) struct Wizard {
     error: String,
     job: Option<Receiver<Result<Reply, String>>>,
     demo: bool,
+    pub editing: bool,
+    pub cancelled: bool,
+    pub template: Option<Config>,
+    pub expected: String,
 }
 
 pub(super) fn rail_width(ctx: &Context) -> f32 {
@@ -26,7 +30,7 @@ pub(super) fn rail_width(ctx: &Context) -> f32 {
 }
 fn validate(c: &Config, found: &Discovery) -> Result<()> {
     ensure!(
-        c.clash.profile == found.profile,
+        c.clash.profile == found.profile && c.clash.group == found.group,
         "检测期间订阅已变化，请返回第一步重新检测"
     );
     ensure!(
@@ -44,19 +48,29 @@ fn validate(c: &Config, found: &Discovery) -> Result<()> {
 }
 fn commit(home: &Paths, cfg: &Config, found: &Discovery, original: &Config) -> Result<()> {
     validate(cfg, found)?;
-    let file = home.data.join("config.toml");
-    let current = fs::read_to_string(&file)?;
+    let file = Config::file_for(&home.data, &cfg.clash.profile)?;
+    let first = file == home.data.join("config.toml");
+    let prior = Config::for_profile(&home.data, &cfg.clash.profile)?;
+    if let Some(old) = &prior {
+        ensure!(old == original, "订阅配置已更新，请重新打开");
+    } else if first {
+        ensure!(
+            original.needs_profile() && Config::load(&home.data)? == *original,
+            "首次配置已变化"
+        );
+    } else {
+        ensure!(original.needs_profile(), "订阅已变化，请重新打开");
+        fs::create_dir_all(home.data.join("profiles"))?;
+    }
+    let tmp = file.with_extension(format!("toml.{}.tmp", std::process::id()));
+    fs::write(&tmp, toml::to_string_pretty(cfg)?)?;
     ensure!(
-        original.needs_profile() && Config::parse(&current)? == *original,
-        "配置已被修改，请关闭后重新打开"
+        Config::for_profile(&home.data, &cfg.clash.profile)? == prior,
+        "订阅配置已变化，请重新检测"
     );
-    let tmp = home.data.join(format!("config.{}.tmp", std::process::id()));
-    let content = toml::to_string_pretty(cfg)?;
-    fs::write(&tmp, &content)?;
-    ensure!(
-        Config::load(&home.data)? == *original,
-        "外部配置已变化，未覆盖"
-    );
+    if prior.is_some() {
+        fs::copy(&file, file.with_extension("toml.bak"))?;
+    }
     fs::rename(tmp, file)?;
     Ok(())
 }
@@ -91,10 +105,17 @@ impl Wizard {
             error: String::new(),
             job: None,
             demo,
+            editing: false,
+            cancelled: false,
+            template: None,
+            expected: String::new(),
         };
         if demo {
             w.init(Discovery {
                 profile: "sample".into(),
+                label: "示例订阅".into(),
+                group: "节点选择".into(),
+                groups: vec![],
                 current: "美国 2".into(),
                 nodes: [
                     "美国 1",
@@ -117,12 +138,12 @@ impl Wizard {
     fn init(&mut self, found: Discovery) {
         self.query.clear();
         let c = &mut self.selection;
-        let same = c.clash.profile == found.profile;
-        if !same && !c.needs_profile() {
+        let same = c.clash.profile == found.profile && c.clash.group == found.group;
+        if !same && !self.demo {
             c.nodes.primary.clear();
             c.nodes.backup.clear();
         }
-        c.strategy.mode = Mode::Stable;
+        c.clash.group.clone_from(&found.group);
         c.clash.profile.clone_from(&found.profile);
         c.monitor.enabled = true;
         c.nodes.primary.retain(|n| found.nodes.contains(n));
@@ -144,6 +165,7 @@ impl Wizard {
         self.job = Some(rx);
         let ctx = ctx.clone();
         let chosen = self.selection.clone();
+        let expected = self.expected.clone();
         if save.is_none() {
             self.data = None;
         }
@@ -152,9 +174,17 @@ impl Wizard {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
-                let found = rt.block_on(clash::discover())?;
+                let mut found = rt.block_on(clash::discover())?;
+                ensure!(
+                    expected.is_empty() || expected == found.profile,
+                    "订阅切换中，请重新检测"
+                );
                 if let Some((home, original)) = save {
-                    ensure!(!running(), "已有其他版本的后台运行，请先从其托盘退出再启用");
+                    found.select(&chosen.clash.group)?;
+                    ensure!(
+                        clash::current_profile()? == chosen.clash.profile,
+                        "订阅已切换，请重新检测"
+                    );
                     commit(&home, &chosen, &found, &original)?;
                     Ok(Reply {
                         found,
@@ -188,7 +218,15 @@ impl Wizard {
                     Ok(Reply {
                         saved: Some(cfg), ..
                     }) => return Some(cfg),
-                    Ok(r) => self.init(r.found),
+                    Ok(r) if !self.expected.is_empty() && self.expected != r.found.profile => {
+                        self.error = "订阅已变更，请等待后台同步".into();
+                    }
+                    Ok(mut r) => {
+                        if self.selection.clash.profile == r.found.profile {
+                            let _ = r.found.select(&self.selection.clash.group);
+                        }
+                        self.init(r.found)
+                    }
                     Err(e) => self.error = e,
                 }
             }
@@ -208,7 +246,17 @@ impl Wizard {
                     .inner_margin(Margin::symmetric(24, 27)),
             )
             .show(ctx, |ui| {
-                ui.label(RichText::new("开始使用").font(font(22.)).color(c.text));
+                ui.label(
+                    RichText::new(if self.editing {
+                        "订阅设置"
+                    } else if self.template.is_some() {
+                        "配置新订阅"
+                    } else {
+                        "开始使用"
+                    })
+                    .font(font(22.))
+                    .color(c.text),
+                );
                 ui.add_space(25.);
                 for (i, (label, hint)) in [
                     ("连接 Clash", "读取当前订阅"),
@@ -328,8 +376,23 @@ impl Wizard {
                                 }
                             }
                         });
-                        if !waiting && button(ui, c, "稍后配置", false) {
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        if !waiting
+                            && button(
+                                ui,
+                                c,
+                                if self.editing {
+                                    "取消"
+                                } else {
+                                    "稍后配置"
+                                },
+                                false,
+                            )
+                        {
+                            if self.editing {
+                                self.cancelled = true;
+                            } else {
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
                         }
                     });
                 });
@@ -354,9 +417,9 @@ impl Wizard {
                     ui,
                     c,
                     [
-                        "读取当前订阅的「节点选择」策略组，确认后再启用监测。",
+                        "跟随 Clash 当前订阅。每份订阅单独保存策略、名单和历史。",
                         "可选择 2 至 16 个节点。优先节点都不达标时，再从备用节点中选择。",
-                        "采用稳定优先策略，后续可在「策略配置」中修改。",
+                        "仅保存到当前订阅，切回此订阅时自动恢复。",
                     ][self.step],
                 );
                 ui.add_space(18.);
@@ -374,7 +437,7 @@ impl Wizard {
         None
     }
 
-    fn connection(&self, ui: &mut Ui, c: Colors) {
+    fn connection(&mut self, ui: &mut Ui, c: Colors) {
         ui.scope(|ui| {
             ui.set_width(ui.available_width());
             let status = if self.data.is_some() { c.ok } else { c.warn };
@@ -404,11 +467,41 @@ impl Wizard {
                 });
             ui.add_space(14.);
             if let Some(d) = &self.data {
-                line(ui, c, "当前订阅", "已自动识别");
-                line(ui, c, "代理模式", "规则模式");
-                line(ui, c, "受控策略组", "节点选择");
+                line(ui, c, "当前订阅", &d.label);
+                let mut group = d.group.clone();
+                ui.horizontal(|ui| {
+                    small(ui, c, "受控策略组");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ComboBox::from_id_salt("subscription-selector")
+                            .width(230.)
+                            .truncate()
+                            .selected_text(&group)
+                            .show_ui(ui, |ui| {
+                                for g in &d.groups {
+                                    ui.selectable_value(
+                                        &mut group,
+                                        g.name.clone(),
+                                        format!("{}  ·  {} 个节点", g.name, g.nodes.len()),
+                                    );
+                                }
+                            });
+                    });
+                });
+                if d.group != group {
+                    let mut other = d.clone();
+                    if other.select(&group).is_ok() {
+                        self.init(other);
+                    }
+                    return;
+                }
                 line(ui, c, "可选节点", &format!("{} 个", d.nodes.len()));
                 line(ui, c, "当前使用", &d.current);
+                if !d.nodes.contains(&d.current) {
+                    ui.colored_label(
+                        c.warn,
+                        "当前选项不是可监测的实际节点。请在 Clash 的这个组中选中一个名单内节点。",
+                    );
+                }
             } else {
                 for (num, name, hint) in [
                     (
@@ -419,7 +512,7 @@ impl Wizard {
                     ("02", "确认使用规则模式", "请先在 Clash 中切换到规则模式。"),
                     (
                         "03",
-                        "检查「节点选择」",
+                        "检查策略组",
                         "应为手动选择组，并包含至少两个代理节点。",
                     ),
                 ] {
@@ -435,11 +528,7 @@ impl Wizard {
             }
         });
         ui.add_space(6.);
-        small(
-            ui,
-            c,
-            "仅管理「节点选择」。OpenAI 策略组及其他分流规则保持原样。",
-        );
+        small(ui, c, "仅管理选中的手动策略组。其他组和分流规则不变。");
     }
     fn nodes(&mut self, ui: &mut Ui, c: Colors) {
         let Some(found) = &self.data else {
@@ -542,7 +631,14 @@ impl Wizard {
             ui.set_width(ui.available_width());
             ui.scope(|ui| {
                 ui.set_width(ui.available_width());
-                title(ui, "监测名单");
+                ui.horizontal(|ui| {
+                    title(ui, "监测名单");
+                    if let Some(found) = &self.data {
+                        let label = format!("{}  ·  {}", found.label, found.group);
+                        ui.add(Label::new(RichText::new(&label).color(c.muted)).truncate())
+                            .on_hover_text(label);
+                    }
+                });
                 ui.add_space(7.);
                 line(ui, c, "优先节点", &cfg.nodes.primary.join("、"));
                 line(
@@ -569,7 +665,19 @@ impl Wizard {
             ui.add_space(14.);
             ui.scope(|ui| {
                 ui.set_width(ui.available_width());
-                title(ui, "触发条件");
+                ui.horizontal(|ui| {
+                    title(ui, "触发条件");
+                    small(ui, c, cfg.strategy.mode.title());
+                    if let Some(t) = &self.template
+                        && ui.link("复制首个订阅的监测策略").clicked()
+                    {
+                        cfg.monitor = t.monitor.clone();
+                        cfg.monitor.enabled = true;
+                        cfg.strategy = t.strategy.clone();
+                        cfg.strategy.trial_until = 0;
+                        cfg.probe = t.probe.clone();
+                    }
+                });
                 ui.add_space(8.);
                 let m = &mut cfg.monitor;
                 ui.horizontal(|ui| {
@@ -602,14 +710,11 @@ impl Wizard {
                             .suffix(" 轮"),
                     );
                 });
-                ui.add_space(8.);
+                ui.add_space(6.);
                 guide(
                     ui,
                     c,
-                    format!(
-                        "每 {} 秒检测一次。连续 {} 轮超时、失败或超过 {} ms 时，切到达标节点。",
-                        m.interval, m.failure_threshold, m.max_latency
-                    ),
+                    "仅在当前节点属于监测名单时自动切换。详细参数可在「策略」中调整。",
                 );
             });
         });
@@ -647,6 +752,9 @@ mod tests {
         c.monitor.enabled = true;
         let mut f = Discovery {
             profile: c.clash.profile.clone(),
+            label: "测试订阅".into(),
+            group: c.clash.group.clone(),
+            groups: vec![],
             nodes: c.names().cloned().collect(),
             current: "美国 2".into(),
         };
@@ -676,12 +784,65 @@ mod tests {
         c.monitor.enabled = true;
         let f = Discovery {
             profile: c.clash.profile.clone(),
+            label: "测试订阅".into(),
+            group: c.clash.group.clone(),
+            groups: vec![],
             nodes: c.names().cloned().collect(),
             current: "美国 1".into(),
         };
         commit(&home, &c, &f, &original).unwrap();
         assert!(commit(&home, &c, &f, &original).is_err());
         assert_eq!(Config::load(&home.data).unwrap(), c);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn second_subscription_selects_group_and_saves_without_overwriting_first() {
+        let root = std::env::temp_dir().join(format!("watch-second-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let home = Paths::for_app(&root);
+        home.prepare().unwrap();
+        let first = config::EXAMPLE.replace("REPLACE_ME", "CaseId");
+        fs::write(home.data.join("config.toml"), &first).unwrap();
+        let ctx = Context::default();
+        let mut w = Wizard::new(config::defaults(), true, &ctx);
+        w.demo = false;
+        let mut d = Discovery {
+            profile: "caseid".into(),
+            label: "第二份".into(),
+            group: "🚀节点选择".into(),
+            current: "A".into(),
+            nodes: vec!["A".into(), "B".into()],
+            groups: vec![clash::Selector {
+                name: "地区".into(),
+                current: "C".into(),
+                nodes: vec!["C".into(), "D".into()],
+            }],
+        };
+        w.init(d.clone());
+        assert_eq!(w.selection.nodes.primary, ["A"]);
+        d.select("地区").unwrap();
+        w.init(d.clone());
+        assert_eq!(w.selection.nodes.primary, ["C"]);
+        assign(&mut w.selection, "D", 2);
+        w.selection.monitor.interval = 90;
+        let base = config::defaults();
+        commit(&home, &w.selection, &d, &base).unwrap();
+        assert!(commit(&home, &w.selection, &d, &base).is_err());
+        assert_eq!(
+            Config::for_profile(&home.data, "caseid").unwrap().unwrap(),
+            w.selection
+        );
+        assert_eq!(
+            fs::read_to_string(home.data.join("config.toml")).unwrap(),
+            first
+        );
+        assert!(Config::for_profile(&home.data, "../bad").is_err());
+        assert!(
+            Config::for_profile(&home.data, "missing")
+                .unwrap()
+                .is_none()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

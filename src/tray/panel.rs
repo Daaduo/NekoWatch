@@ -211,6 +211,7 @@ pub struct Panel {
     hover: Option<Action>,
     cursor: Option<i32>,
     mode: Mode,
+    scope: Option<clash_node_watch::config::Clash>,
     pressed: Option<Action>,
     pinned: bool,
     keyboard: bool,
@@ -271,6 +272,7 @@ impl Panel {
             hover: None,
             cursor: None,
             mode: Mode::default(),
+            scope: None,
             pressed: None,
             pinned: false,
             keyboard: false,
@@ -571,6 +573,9 @@ impl Panel {
         None
     }
     pub fn process(&mut self, a: Action, s: &DisplayState, ctrl: &Control) {
+        if self.scope.as_ref() != s.config.as_ref().map(|c| &c.clash) {
+            return;
+        }
         self.cursor = None;
         let v = &s.snapshot;
         let cmd = match a {
@@ -652,7 +657,14 @@ impl Panel {
             self.hover = None;
         }
         let locking = cmd.locks();
-        if !ctrl.submit(cmd) {
+        let Some(c) = &s.config else {
+            self.message("请先打开管理窗口配置订阅".into(), false);
+            return;
+        };
+        if !ctrl.submit(Request::Scoped {
+            target: c.clash.clone(),
+            action: Box::new(cmd),
+        }) {
             self.message("正在处理上一项操作".into(), false);
         } else if locking {
             self.message(format!("正在锁定 {}，等待后台确认", v.current), true);

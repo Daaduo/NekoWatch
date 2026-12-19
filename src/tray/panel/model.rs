@@ -199,7 +199,7 @@ pub(super) fn notice(s: &DisplayState, n: &str) -> (String, Tone) {
         _ if v.follows_group == Some(true) => {
             ("OpenAI 跟随此组，新连接也可能换线".into(), Tone::Attention)
         }
-        _ => ("仅更改「节点选择」，保留现有连接".into(), Tone::Neutral),
+        _ => ("仅更改已配置的策略组，保留现有连接".into(), Tone::Neutral),
     }
 }
 #[cfg(test)]

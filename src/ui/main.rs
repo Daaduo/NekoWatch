@@ -348,7 +348,39 @@ impl App {
         }
         self.locking = req.locks();
         self.busy = true;
+        let req = if self.state.profile.is_empty() {
+            req
+        } else {
+            Request::Scoped {
+                target: self.cfg.clash.clone(),
+                action: Box::new(req),
+            }
+        };
         let _ = self.tx.send(Cmd::Call(req));
+    }
+    fn reset_subscription(&mut self, next: &Config) {
+        self.confirm = None;
+        self.close_draft = false;
+        self.conflict = false;
+        self.selected = None;
+        self.node_detail = None;
+        self.focus = None;
+        self.pick.clear();
+        self.hidden.clear();
+        self.node_query.clear();
+        self.node_filter = 0;
+        self.drag = None;
+        self.report = Report::Main;
+        self.sim = None;
+        self.series = Default::default();
+        self.history = Default::default();
+        self.events = Default::default();
+        self.reset_plot = true;
+        self.busy = false;
+        self.locking = false;
+        self.toast = None;
+        self.draft = next.clone();
+        self.cfg = next.clone();
     }
     fn poll(&mut self) {
         while let Ok(update) = self.rx.try_recv() {
@@ -357,10 +389,24 @@ impl App {
                     if self.focus.as_deref() == Some(&state.current) {
                         self.focus = None;
                     }
+                    let follow = !self.preview && !state.profile.is_empty();
+                    if follow
+                        && (self.state.profile != state.profile
+                            || self.state.needs_setup != state.needs_setup)
+                    {
+                        self.wizard = None;
+                    }
                     self.state = *state;
-                    self.connected = !self.preview;
+                    self.connected = !self.preview && config.is_some() && !self.state.needs_setup;
                     self.problem.clear();
                     if let Some(c) = config {
+                        if follow && self.cfg.clash != c.clash {
+                            let dirty = self.draft != self.cfg;
+                            self.reset_subscription(&c);
+                            if dirty {
+                                self.notify("订阅已切换，未保存的改动未应用", false);
+                            }
+                        }
                         if *c != self.cfg {
                             if self.cfg == self.draft || *c == self.draft {
                                 self.draft = (*c).clone();
@@ -1135,16 +1181,36 @@ impl App {
             self.node_detail = None;
             self.close_draft = true;
         }
+        if self.state.needs_setup && self.wizard.is_none() && !self.preview && !self.capture {
+            let mut w = setup::Wizard::new(config::defaults(), false, ctx);
+            w.expected = self.state.profile.clone();
+            w.template = Config::load(&self.home.data)
+                .ok()
+                .filter(|c| !c.needs_profile());
+            self.wizard = Some(w);
+        }
         if self.wizard.is_some() {
             self.titlebar(ctx);
+            if self.wizard.as_ref().is_some_and(|w| w.cancelled) {
+                self.wizard = None;
+                return;
+            }
             if let Some(w) = &mut self.wizard
                 && let Some(cfg) = w.show(ctx, self.c, &self.home, &self.cfg)
             {
                 self.wizard = None;
-                self.draft = cfg.clone();
-                self.cfg = cfg;
+                self.reset_subscription(&cfg);
+                self.state = Snapshot {
+                    profile: cfg.clash.profile.clone(),
+                    ..Default::default()
+                };
                 self.screen(0);
-                match setup::start_agent(&self.home) {
+                let started = if setup::running() {
+                    Ok(())
+                } else {
+                    setup::start_agent(&self.home)
+                };
+                match started {
                     Ok(()) => {
                         self.notify("配置已保存，正在连接后台", true);
                         let _ = self.tx.send(Cmd::Refresh);

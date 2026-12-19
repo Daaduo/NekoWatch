@@ -19,6 +19,9 @@ use windows_sys::Win32::{
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
+    pub profile: String,
+    pub profile_name: String,
+    pub needs_setup: bool,
     pub current: String,
     pub available: Vec<String>,
     pub all: Vec<String>,
@@ -43,16 +46,29 @@ pub struct Snapshot {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
+    Scoped {
+        target: crate::config::Clash,
+        action: Box<Request>,
+    },
     Read,
     Measure,
     Pause(bool),
     Lock(bool),
     LockFor(u32),
-    Switch { from: String, to: String },
-    Save { old: Box<Config>, new: Box<Config> },
+    Switch {
+        from: String,
+        to: String,
+    },
+    Save {
+        old: Box<Config>,
+        new: Box<Config>,
+    },
 }
 impl Request {
     pub fn locks(&self) -> bool {
+        if let Self::Scoped { action, .. } = self {
+            return action.locks();
+        }
         matches!(self, Self::Lock(true) | Self::LockFor(15 | 30 | 60))
     }
 }

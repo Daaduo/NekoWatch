@@ -130,6 +130,7 @@ pub fn fonts(ctx: &Context) {
     let mut defs = FontDefinitions::default();
     for (id, names) in [
         ("cn", ["msyh.ttc", "simhei.ttf", "simsun.ttc"]),
+        ("emoji", ["seguiemj.ttf", "seguisym.ttf", "symbol.ttf"]),
         ("bold", ["msyhbd.ttc", "msyh.ttc", "simhei.ttf"]),
     ] {
         if let Some(data) = names
@@ -138,7 +139,7 @@ pub fn fonts(ctx: &Context) {
         {
             defs.font_data
                 .insert(id.into(), Arc::new(FontData::from_owned(data)));
-            if id == "cn" {
+            if id != "bold" {
                 for family in [FontFamily::Proportional, FontFamily::Monospace] {
                     defs.families.get_mut(&family).unwrap().push(id.to_owned());
                 }

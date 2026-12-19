@@ -189,7 +189,14 @@ impl Tray {
         match tool {
             Tool::Stats => open("System32\\notepad.exe", &home.logs.join("stats.txt")),
             Tool::Log => open("System32\\notepad.exe", &home.logs.join("monitor.log")),
-            Tool::Config => open("System32\\notepad.exe", &home.data.join("config.toml")),
+            Tool::Config => {
+                if let Ok(file) = crate::clash::current_profile()
+                    .and_then(|id| crate::config::Config::file_for(&home.data, &id))
+                    && file.is_file()
+                {
+                    open("System32\\notepad.exe", &file);
+                }
+            }
             Tool::Directory => open("explorer.exe", &home.data),
             Tool::Startup => {
                 if let Some(dir) = std::env::var_os("APPDATA") {
@@ -366,21 +373,18 @@ impl Tray {
                 if let Some(p) = &mut self.panel {
                     p.process(action, s, ctrl);
                 } else {
-                    match action {
-                        Action::Pause(v) => {
-                            ctrl.submit(Request::Pause(v));
-                        }
-                        Action::Lock(v) => {
-                            ctrl.submit(Request::Lock(v));
-                        }
-                        Action::LockFor(m) => {
-                            ctrl.submit(Request::LockFor(m));
-                        }
-                        Action::Measure => {
-                            ctrl.submit(Request::Measure);
-                        }
-                        _ => {}
-                    }
+                    let Some(cfg) = &s.config else { return };
+                    let req = match action {
+                        Action::Pause(v) => Request::Pause(v),
+                        Action::Lock(v) => Request::Lock(v),
+                        Action::LockFor(m) => Request::LockFor(m),
+                        Action::Measure => Request::Measure,
+                        _ => return,
+                    };
+                    ctrl.submit(Request::Scoped {
+                        target: cfg.clash.clone(),
+                        action: Box::new(req),
+                    });
                 }
             }
         }

@@ -23,9 +23,60 @@ use windows_sys::Win32::{
     System::{Diagnostics::ToolHelp::*, Pipes::GetNamedPipeServerProcessId},
 };
 
-fn value(file: &str, key: &str) -> Result<String> {
+fn verge_dir() -> Result<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("APPDATA").context("未找到应用数据目录")?)
         .join("io.github.clash-verge-rev.clash-verge-rev");
+    Ok(dir)
+}
+
+pub fn current_profile() -> Result<String> {
+    let id = value("profiles.yaml", "current:")?;
+    ensure!(
+        crate::config::valid_id(&id) && id != crate::config::PROFILE_PLACEHOLDER,
+        "等待 Clash 选择订阅"
+    );
+    Ok(id)
+}
+
+// Only read a short display label, never the subscription URL or options.
+pub fn profile_name(id: &str) -> String {
+    let name = || -> Option<String> {
+        let file = File::open(verge_dir().ok()?.join("profiles.yaml")).ok()?;
+        let mut matched = false;
+        for line in BufReader::new(file).lines() {
+            let line = line.ok()?;
+            let clean = |s: &str| s.trim().trim_matches(['\'', '"']).to_string();
+            if let Some(uid) = line.strip_prefix("- uid:") {
+                matched = clean(uid) == id;
+            } else if matched && let Some(label) = line.strip_prefix("  name:") {
+                let label = clean(label);
+                if !label.is_empty()
+                    && !label.contains("://")
+                    && !label.contains('?')
+                    && !label.chars().any(char::is_control)
+                {
+                    return Some(label.chars().take(48).collect());
+                }
+                return None;
+            }
+        }
+        None
+    };
+    name().unwrap_or_else(|| {
+        format!(
+            "订阅 · {}",
+            id.chars()
+                .rev()
+                .take(5)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<String>()
+        )
+    })
+}
+fn value(file: &str, key: &str) -> Result<String> {
+    let dir = verge_dir()?;
     for line in BufReader::new(File::open(dir.join(file)).context("等待读取 Clash 配置")?).lines()
     {
         let line = line?;
@@ -150,16 +201,40 @@ pub struct State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Discovery {
     pub profile: String,
+    pub label: String,
+    pub groups: Vec<Selector>,
+    pub group: String,
     pub current: String,
     pub nodes: Vec<String>,
 }
 
-fn candidates(list: &Listing) -> Result<Vec<String>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selector {
+    pub name: String,
+    pub nodes: Vec<String>,
+    pub current: String,
+}
+
+impl Discovery {
+    pub fn select(&mut self, name: &str) -> Result<()> {
+        let found = self
+            .groups
+            .iter()
+            .find(|g| g.name == name)
+            .context("策略组已失效，请重新检测")?;
+        self.current.clone_from(&found.current);
+        self.group.clone_from(&found.name);
+        self.nodes.clone_from(&found.nodes);
+        Ok(())
+    }
+}
+
+fn candidates(list: &Listing, name: &str) -> Result<Vec<String>> {
     let group = list
         .proxies
-        .get("节点选择")
-        .context("当前订阅没有「节点选择」策略组")?;
-    ensure!(group.kind == "Selector", "「节点选择」需要是手动选择组");
+        .get(name)
+        .context("当前订阅没有这个策略组，请在节点页重新选择")?;
+    ensure!(group.kind == "Selector", "需要手动选择组");
     let mut seen = std::collections::HashSet::new();
     let names = group
         .all
@@ -186,9 +261,40 @@ fn candidates(list: &Listing) -> Result<Vec<String>> {
         .collect();
     Ok(names)
 }
+fn selectors(list: &Listing) -> Vec<Selector> {
+    let mut groups = Vec::new();
+    for (name, p) in &list.proxies {
+        if p.kind != "Selector" || !crate::config::valid_group(name) {
+            continue;
+        }
+        if let Ok(nodes) = candidates(list, name)
+            && nodes.len() >= 2
+        {
+            groups.push(Selector {
+                name: name.clone(),
+                nodes,
+                current: p.now.clone(),
+            })
+        }
+    }
+    groups.sort_by_key(|g| {
+        let rank = if g.name == "节点选择" {
+            0
+        } else if g.name.contains("节点选择") {
+            1
+        } else if g.name.contains("代理") || g.name.to_lowercase().contains("proxy") {
+            2
+        } else {
+            3
+        };
+        (rank, std::cmp::Reverse(g.nodes.len()), g.name.clone())
+    });
+    groups
+}
+
 pub async fn discover() -> Result<Discovery> {
     let mut cfg = crate::config::defaults();
-    cfg.clash.profile = value("profiles.yaml", "current:")?;
+    cfg.clash.profile = current_profile()?;
     ensure!(!cfg.needs_profile(), "请先在 Clash Verge Rev 中选择订阅");
     Config::parse(&toml::to_string(&cfg)?)?;
     let api = Api::connect(&cfg).await?;
@@ -197,16 +303,21 @@ pub async fn discover() -> Result<Discovery> {
         "请将 Clash 切换到规则模式，再重新检测"
     );
     let list: Listing = api.get("/proxies").await?;
-    let nodes = candidates(&list)?;
-    ensure!(nodes.len() >= 2, "「节点选择」下需要至少两个可选的实际节点");
+    let groups = selectors(&list);
+    let first = groups
+        .first()
+        .context("需要至少一个包含两个实际节点的手动选择组")?;
     ensure!(
-        value("profiles.yaml", "current:")? == cfg.clash.profile,
+        current_profile()? == cfg.clash.profile,
         "订阅已切换，请重新检测"
     );
     Ok(Discovery {
+        label: profile_name(&cfg.clash.profile),
         profile: cfg.clash.profile,
-        current: list.proxies["节点选择"].now.clone(),
-        nodes,
+        group: first.name.clone(),
+        current: first.current.clone(),
+        nodes: first.nodes.clone(),
+        groups,
     })
 }
 fn follows_group(list: &Listing, group: &str) -> Option<bool> {
@@ -230,8 +341,8 @@ fn group(list: Listing, cfg: &Config) -> Result<State> {
     let selector = list
         .proxies
         .get(&cfg.clash.group)
-        .context("找不到节点选择")?;
-    ensure!(selector.kind == "Selector", "节点选择已不是手动选择组");
+        .context("找不到已配置的策略组，请在节点页重新选择")?;
+    ensure!(selector.kind == "Selector", "受控组已不是手动选择组");
     let all = selector.all.as_ref().context("无法获取节点列表")?;
     let available = cfg
         .names()
@@ -308,7 +419,7 @@ where
 impl Api {
     pub async fn connect(cfg: &Config) -> Result<Self> {
         ensure!(
-            value("profiles.yaml", "current:")? == cfg.clash.profile,
+            current_profile()? == cfg.clash.profile,
             "当前订阅已更改，暂停干预"
         );
         for pipe in pipe_options(&value("clash-verge.yaml", "external-controller-pipe:")?)? {
@@ -347,21 +458,26 @@ impl Api {
     }
     pub async fn nodes(&self, cfg: &Config) -> Result<Vec<String>> {
         ensure!(
-            value("profiles.yaml", "current:")? == cfg.clash.profile,
+            current_profile()? == cfg.clash.profile,
             "订阅已变化，暂停干预"
         );
-        candidates(&self.get("/proxies").await?)
+        candidates(&self.get("/proxies").await?, &cfg.clash.group)
     }
     pub async fn state(&self, cfg: &Config) -> Result<State> {
         ensure!(
-            value("profiles.yaml", "current:")? == cfg.clash.profile,
+            current_profile()? == cfg.clash.profile,
             "订阅已变化，暂停干预"
         );
         ensure!(
             self.get::<Mode>("/configs").await?.mode == "rule",
             "等待切回规则模式"
         );
-        group(self.get("/proxies").await?, cfg)
+        let state = group(self.get("/proxies").await?, cfg)?;
+        ensure!(
+            current_profile()? == cfg.clash.profile,
+            "订阅已变化，暂停干预"
+        );
+        Ok(state)
     }
     async fn probe(&self, n: &str, url: &str, ms: u64) -> Result<(u32, String)> {
         let path = format!(
@@ -427,7 +543,9 @@ impl Api {
         let path = format!("/proxies/{}", enc(&cfg.clash.group));
         let body = serde_json::to_vec(&serde_json::json!({"name":target}))?;
         let (status, _) = self
-            .call(&path, Some(body), 3500, allowed)
+            .call(&path, Some(body), 3500, || {
+                allowed() && current_profile().is_ok_and(|id| id == cfg.clash.profile)
+            })
             .await
             .context("写入结果未知，等待下轮回读")?;
         ensure!(status.is_success(), "切换被内核拒绝 HTTP {status}");
@@ -443,7 +561,7 @@ impl Api {
 fn authorized(c: &Config, old: &State, fresh: &State, next: &str) -> bool {
     c.monitor.enabled
         && !c.needs_profile()
-        && c.clash.group == "节点选择"
+        && crate::config::valid_group(&c.clash.group)
         && old == fresh
         && old.current != next
         && [&old.current[..], next]
@@ -522,13 +640,38 @@ mod tests {
         assert!(!authorized(&c, &y, &y, "美国 1"));
     }
     #[test]
+    fn automatic_group_ranking_keeps_exact_unicode_and_excludes_reserved_groups() {
+        let list:Listing=serde_json::from_value(serde_json::json!({"proxies":{
+            "🚀节点选择":{"type":"Selector","all":["A","B","自动选择","DIRECT"],"now":"A"},
+            "地区":{"type":"Selector","all":["B","C"],"now":"C"},
+            "GLOBAL":{"type":"Selector","all":["A","B"]},
+            "OpenAI":{"type":"Selector","all":["A","B"]},
+            "自动选择":{"type":"URLTest","all":["A","B"]},
+            "A":{"type":"Vless"},"B":{"type":"Vless"},"C":{"type":"Trojan"},"DIRECT":{"type":"Direct"}
+        }})).unwrap();
+        let choices = selectors(&list);
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].name, "🚀节点选择");
+        assert_eq!(choices[0].nodes, ["A", "B"]);
+        let mut c = defaults();
+        c.clash.profile = "other".into();
+        c.clash.group = choices[0].name.clone();
+        c.nodes.primary = choices[0].nodes.clone();
+        c.nodes.backup.clear();
+        c.monitor.enabled = true;
+        let state = group(list, &c).unwrap();
+        assert!(authorized(&c, &state, &state, "B"));
+        assert!(enc(&c.clash.group).starts_with("%F0%9F%9A%80"));
+        assert!(!authorized(&c, &state, &state, "C"));
+    }
+    #[test]
     fn nested_selectors_are_excluded() {
         let list = serde_json::from_value(serde_json::json!({"proxies":{
             "节点选择":{"type":"Selector","all":["美国 1","美国 2"],"now":"美国 1"},
             "美国 1":{"type":"Vless"},"美国 2":{"type":"Selector","all":["OpenAI"]}
         }}))
         .unwrap();
-        assert_eq!(candidates(&list).unwrap(), ["美国 1"]);
+        assert_eq!(candidates(&list, "节点选择").unwrap(), ["美国 1"]);
         let s = group(list, &defaults()).unwrap();
         assert_eq!(s.available, ["美国 1"]);
     }

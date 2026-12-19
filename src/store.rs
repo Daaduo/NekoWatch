@@ -283,10 +283,10 @@ impl Db {
         );
         self.add(&record)
     }
-    pub fn cleanup(&self, days: u32) -> Result<()> {
+    pub fn cleanup(&self, profile: &str, days: u32) -> Result<()> {
         self.exec(
-            "DELETE FROM history WHERE category<>2 AND at<?",
-            &[&(now() - days as i64 * 86400).to_string()],
+            "DELETE FROM history WHERE profile=? AND category<>2 AND at<?",
+            &[profile, &(now() - days as i64 * 86400).to_string()],
         )?;
         self.exec(
             "DELETE FROM hourly WHERE hour<?",
@@ -419,5 +419,23 @@ mod tests {
         }
         let _ = fs::remove_dir(&home);
         let _ = fs::remove_dir(home.parent().unwrap());
+    }
+
+    #[test]
+    fn retention_is_per_subscription() {
+        let dir = std::env::temp_dir().join(format!("watch-retention-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let db = Db::open(&dir, true).unwrap();
+        let mut r = Record::new(&crate::config::defaults(), "测速", "测试");
+        r.at = now() - 5 * 86400;
+        for id in ["A", "B"] {
+            r.profile = id.into();
+            db.add(&r).unwrap();
+        }
+        db.cleanup("A", 1).unwrap();
+        assert!(db.rows("A", 0, now(), false).unwrap().is_empty());
+        assert_eq!(db.rows("B", 0, now(), false).unwrap().len(), 1);
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

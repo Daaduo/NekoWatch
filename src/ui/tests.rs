@@ -508,3 +508,38 @@ fn week_status_opens_directly_from_dashboard() {
     assert_eq!(h.app.page, 4);
     h.no_command();
 }
+
+#[test]
+fn switching_profiles_clears_old_history_draft_and_confirmation() {
+    let mut h = Harness::new(vec2(930., 630.));
+    let (tx, rx) = mpsc::channel();
+    h.app.rx = rx;
+    h.app.draft.monitor.interval = 300;
+    h.app.confirm = Some(Request::Switch {
+        from: "美国 2".into(),
+        to: "美国 1".into(),
+    });
+    h.app.node_detail = Some("美国 1".into());
+    h.app.focus = Some("美国 2".into());
+    let mut other = h.app.cfg.clone();
+    other.clash.profile = "second".into();
+    other.clash.group = "🚀节点选择".into();
+    let state = Snapshot {
+        profile: other.clash.profile.clone(),
+        ..Default::default()
+    };
+    tx.send(Update::Status(
+        Box::new(state),
+        Some(Box::new(other.clone())),
+    ))
+    .unwrap();
+    h.app.poll();
+    assert!(h.app.history.is_empty() && h.app.events.is_empty());
+    assert!(h.app.confirm.is_none() && h.app.focus.is_none() && h.app.node_detail.is_none());
+    assert_eq!(h.app.draft, other);
+    h.no_command();
+    h.app.submit(Request::Measure);
+    assert!(
+        matches!(h.cmds.try_recv(),Ok(Cmd::Call(Request::Scoped{target,..})) if target==other.clash)
+    );
+}

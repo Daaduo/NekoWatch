@@ -561,14 +561,14 @@ impl App {
         ui.scope(|ui|{
             ui.set_width(ui.available_width());
             let (s,color)=match self.state.follows_group.filter(|_|!self.stale()){
-                    Some(true)=>("OpenAI 当前选择链经过节点选择",c.warn),
+                    Some(true)=>("OpenAI 当前选择链经过受控组",c.warn),
                     Some(false)=>("OpenAI 当前选择链独立",c.ok),
                     None=>("OpenAI 选择链未确认",c.muted),
                 };
                 Frame::new().inner_margin(16).corner_radius(10).fill(color.gamma_multiply(0.1)).show(ui,|ui|{
                     ui.set_width(ui.available_width());
                     ui.colored_label(color,s);
-                    small(ui,c,"仅管理 Clash 的节点选择组。实际请求路径取决于分流规则和代理链。");
+                    small(ui,c,"仅管理当前订阅选定的策略组。实际请求路径取决于分流规则和代理链。");
                 });
             for (i,(name,body)) in [
                 ("开会、登录、上传时怎样保持连接？","在总览或 Mini 中锁定 15、30 或 60 分钟。锁定期间继续测速，只阻止本程序自动切换。也可以锁定至本次后台退出。Clash 或服务商仍可能改变出口，选择链不代表真实请求路径或公网 IP。"),

@@ -1,6 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
@@ -91,7 +95,60 @@ section!(Log { max_size_mb: u64 });
 pub const EXAMPLE: &str = include_str!("../config.example.toml");
 pub const PROFILE_PLACEHOLDER: &str = "REPLACE_ME";
 
+pub fn valid_group(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && name.trim() == name
+        && !name.chars().any(char::is_control)
+        && !matches!(
+            name.to_ascii_uppercase().as_str(),
+            "GLOBAL" | "DIRECT" | "REJECT" | "PASS" | "COMPATIBLE" | "自动选择" | "." | ".."
+        )
+        && !name.to_ascii_lowercase().contains("openai")
+}
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 100
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
 impl Config {
+    // The first subscription keeps its original file. Encode additional IDs so
+    // Windows cannot fold case or interpret a reserved device name.
+    pub fn file_for(home: &Path, id: &str) -> Result<PathBuf> {
+        ensure!(valid_id(id), "无效订阅 ID");
+        let key: String = id.bytes().map(|b| format!("{b:02x}")).collect();
+        let extra = home.join("profiles").join(format!("{key}.toml"));
+        if extra.try_exists()? {
+            return Ok(extra);
+        }
+        let base = Self::load(home)?;
+        if base.clash.profile == id || base.needs_profile() {
+            Ok(home.join("config.toml"))
+        } else {
+            Ok(extra)
+        }
+    }
+
+    pub fn for_profile(home: &Path, id: &str) -> Result<Option<Self>> {
+        let file = Self::file_for(home, id)?;
+        if !file.try_exists()? {
+            return Ok(None);
+        }
+        let cfg = Self::parse(&fs::read_to_string(&file).context("订阅配置无法读取")?)?;
+        if cfg.needs_profile() && file == home.join("config.toml") {
+            return Ok(None);
+        }
+        ensure!(cfg.clash.profile == id, "订阅配置与标识不一致");
+        Ok(Some(cfg))
+    }
+
+    pub fn active(home: &Path) -> Result<Self> {
+        Self::for_profile(home, &crate::clash::current_profile()?)?
+            .context("新订阅待配置，请打开管理窗口")
+    }
+
     pub fn needs_profile(&self) -> bool {
         self.clash.profile == PROFILE_PLACEHOLDER
     }
@@ -136,22 +193,14 @@ impl Config {
                 && (1..=20).contains(&m.failure_threshold),
             "配置错误，检查时间、延迟阈值与连续次数"
         );
-        ensure!(cfg.clash.group == "节点选择", "仅允许控制「节点选择」");
+        ensure!(valid_group(&cfg.clash.group), "无效或保留的策略组");
         if s.mode == Mode::Guard {
             ensure!(
                 m.failure_threshold >= 2 && m.failure_threshold <= s.slow_rounds,
                 "连接保护需要至少两轮失败，且失败轮数不能超过异常轮数"
             );
         }
-        ensure!(
-            !cfg.clash.profile.is_empty()
-                && cfg
-                    .clash
-                    .profile
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
-            "无效订阅 ID"
-        );
+        ensure!(valid_id(&cfg.clash.profile), "无效订阅 ID");
         ensure!(
             (1..=50).contains(&cfg.log.max_size_mb),
             "日志大小应为 1–50 MiB"
@@ -169,6 +218,7 @@ impl Config {
                     && !n.chars().any(char::is_control)
                     && set.insert(n)
                     && n != "OpenAI"
+                    && n != &cfg.clash.group
                     && n != "节点选择"
                     && n != "自动选择"
                     && n != "DIRECT"
