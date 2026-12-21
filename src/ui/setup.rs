@@ -613,20 +613,24 @@ impl Wizard {
                                         tag(ui, c, "使用中", c.ok);
                                     }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        for (g, label) in [(0, "忽略"), (2, "备用"), (1, "优先")]
-                                        {
-                                            let can =
-                                                g == 0 || group != 0 || cfg.names().count() < 16;
-                                            if ui
-                                                .add_enabled_ui(can, |ui| {
-                                                    segment(ui, c, label, g == group)
-                                                })
-                                                .inner
-                                                && g != group
+                                        segment_bar(ui, c, |ui| {
+                                            for (g, label) in
+                                                [(1, "优先"), (2, "备用"), (0, "忽略")]
                                             {
-                                                assign(cfg, n, g);
+                                                let can = g == 0
+                                                    || group != 0
+                                                    || cfg.names().count() < 16;
+                                                if ui
+                                                    .add_enabled_ui(can, |ui| {
+                                                        segment(ui, c, label, g == group)
+                                                    })
+                                                    .inner
+                                                    && g != group
+                                                {
+                                                    assign(cfg, n, g);
+                                                }
                                             }
-                                        }
+                                        });
                                     });
                                 },
                             );

@@ -391,6 +391,28 @@ fn closing_a_dirty_window_preserves_draft_until_confirmed() {
 }
 
 #[test]
+fn tray_exit_closes_client_even_with_unsaved_draft() {
+    let mut h = Harness::new(vec2(930., 630.));
+    h.click("策略");
+    h.click("稳定优先");
+    h.click("最低延迟");
+    assert_ne!(h.app.cfg, h.app.draft);
+    titlebar::set_exiting(true);
+    let mut input = RawInput::default();
+    input
+        .viewports
+        .get_mut(&ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(ViewportEvent::Close);
+    let out = h.ctx.run(input, |ctx| h.app.draw(ctx));
+    titlebar::set_exiting(false);
+    let cmds = &out.viewport_output[&ViewportId::ROOT].commands;
+    assert!(cmds.contains(&ViewportCommand::Close));
+    assert!(!cmds.contains(&ViewportCommand::CancelClose));
+}
+
+#[test]
 fn inspecting_a_different_node_preserves_lock_target_until_ack() {
     let mut h = Harness::new(vec2(930., 630.));
     h.click("美国 1");
@@ -542,4 +564,57 @@ fn switching_profiles_clears_old_history_draft_and_confirmation() {
     assert!(
         matches!(h.cmds.try_recv(),Ok(Cmd::Call(Request::Scoped{target,..})) if target==other.clash)
     );
+}
+
+#[test]
+fn dirty_dots_track_each_section_independently() {
+    let mut h = Harness::new(vec2(1120., 682.));
+    assert!(!h.app.page_dirty(1) && !h.app.page_dirty(4) && !h.app.page_dirty(5));
+    h.app.draft.strategy.mode = Mode::Fastest;
+    assert!(!h.app.page_dirty(1) && h.app.page_dirty(4) && !h.app.page_dirty(5));
+    h.app.draft = h.app.cfg.clone();
+    h.app.draft.nodes.backup.reverse();
+    assert!(h.app.page_dirty(1) && !h.app.page_dirty(4) && !h.app.page_dirty(5));
+    h.app.draft = h.app.cfg.clone();
+    h.app.draft.strategy.retention = 14;
+    assert!(!h.app.page_dirty(1) && !h.app.page_dirty(4) && h.app.page_dirty(5));
+}
+
+#[test]
+fn ivory_primary_action_matches_accent_and_shortcuts_route_cleanly() {
+    for theme in 1..=3 {
+        let c = Colors::get(theme);
+        assert_eq!(c.action(), c.accent);
+    }
+    let mut h = Harness::new(vec2(1120., 682.));
+    let key = |k: Key, ctrl: bool| {
+        vec![Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl,
+                command: ctrl,
+                ..Default::default()
+            },
+        }]
+    };
+    h.frame(key(Key::Num3, true));
+    assert_eq!(h.app.page, 2);
+    h.frame(key(Key::F5, false));
+    assert!(matches!(h.cmds.try_recv(), Ok(Cmd::Call(Request::Measure))));
+    h.app.busy = false;
+    h.frame(key(Key::L, true));
+    assert!(matches!(
+        h.cmds.try_recv(),
+        Ok(Cmd::Call(Request::Lock(true)))
+    ));
+    h.app.busy = false;
+    h.app.draft.strategy.mode = Mode::Fastest;
+    h.frame(key(Key::S, true));
+    assert!(matches!(h.app.confirm, Some(Request::Save { .. })));
+    // Shortcuts must pause while a confirmation modal is open.
+    h.frame(key(Key::Num1, true));
+    assert_eq!(h.app.page, 2);
 }

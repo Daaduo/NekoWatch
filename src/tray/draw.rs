@@ -290,18 +290,21 @@ impl Canvas {
             );
         }
     }
-    pub fn text(&mut self, r: BoxF, s: &str, size: u32, bold: bool, align: u32, c: u32) {
-        if s.is_empty() {
-            return;
-        }
-        unsafe {
-            let face = if bold && size >= 20 && s.starts_with(|c: char| c.is_ascii_digit()) {
-                self.digits.min(2) + 1
-            } else {
-                0
-            };
-            let key = (size, bold, align, face);
-            if let std::collections::hash_map::Entry::Vacant(e) = self.fonts.entry(key) {
+    fn text_format(
+        &mut self,
+        s: &str,
+        size: u32,
+        bold: bool,
+        align: u32,
+    ) -> Option<*mut IDWriteTextFormat> {
+        let face = if bold && size >= 20 && s.starts_with(|c: char| c.is_ascii_digit()) {
+            self.digits.min(2) + 1
+        } else {
+            0
+        };
+        let key = (size, bold, align, face);
+        if let std::collections::hash_map::Entry::Vacant(e) = self.fonts.entry(key) {
+            unsafe {
                 let Ok(format) = Object::<IDWriteTextFormat>::make(|ptr| {
                     self.writer.CreateTextFormat(
                         wide(match face {
@@ -324,18 +327,58 @@ impl Canvas {
                         ptr,
                     )
                 }) else {
-                    return;
+                    return None;
                 };
                 format.SetTextAlignment(align);
                 format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 e.insert(format);
             }
-            let text = wide(s);
+        }
+        Some(self.fonts[&key].0)
+    }
+    pub fn measure_width(&mut self, s: &str, size: u32, bold: bool) -> f32 {
+        if s.is_empty() {
+            return 0.;
+        }
+        let Some(fmt) = self.text_format(s, size, bold, LEFT) else {
+            return s.len() as f32 * size as f32 * 0.58;
+        };
+        let text = wide(s);
+        unsafe {
+            let Ok(layout) = Object::<IDWriteTextLayout>::make(|ptr| {
+                self.writer.CreateTextLayout(
+                    text.as_ptr(),
+                    (text.len() - 1) as u32,
+                    fmt,
+                    400.,
+                    200.,
+                    ptr,
+                )
+            }) else {
+                return s.len() as f32 * size as f32 * 0.58;
+            };
+            let mut metrics: DWRITE_TEXT_METRICS = std::mem::zeroed();
+            if layout.GetMetrics(&mut metrics) >= 0 {
+                metrics.widthIncludingTrailingWhitespace
+            } else {
+                s.len() as f32 * size as f32 * 0.58
+            }
+        }
+    }
+    pub fn text(&mut self, r: BoxF, s: &str, size: u32, bold: bool, align: u32, c: u32) {
+        if s.is_empty() {
+            return;
+        }
+        let Some(fmt) = self.text_format(s, size, bold, align) else {
+            return;
+        };
+        let text = wide(s);
+        unsafe {
             self.target.DrawText(
                 text.as_ptr(),
                 (text.len() - 1) as u32,
-                self.fonts[&key].0,
+                fmt,
                 &rect(r),
                 self.brush(c),
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,

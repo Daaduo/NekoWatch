@@ -2,7 +2,7 @@ use super::*;
 use std::cell::Cell;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::ScreenToClient,
+    Graphics::{Dwm::DwmSetWindowAttribute, Gdi::ScreenToClient},
     System::Threading::GetCurrentThreadId,
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -11,6 +11,7 @@ use windows_sys::Win32::{
 };
 
 const OPEN_PAGE: u32 = WM_APP + 129;
+const CLOSE_APP: u32 = WM_APP + 130;
 pub fn route(hwnd: HWND, page: usize) {
     if page < PAGES.len() {
         unsafe {
@@ -21,6 +22,13 @@ pub fn route(hwnd: HWND, page: usize) {
 pub fn take_page() -> Option<usize> {
     PAGE.with(Cell::take)
 }
+pub fn exiting() -> bool {
+    EXIT.with(Cell::get)
+}
+#[cfg(test)]
+pub fn set_exiting(value: bool) {
+    EXIT.with(|e| e.set(value));
+}
 const HEIGHT: f32 = 62.;
 const KEY: f32 = 46.;
 thread_local! {
@@ -28,6 +36,22 @@ thread_local! {
     static DPI:Cell<f32>=const{Cell::new(1.)};
     static HOOK:Cell<bool>=const{Cell::new(false)};
     static MAX_HOVER:Cell<bool>=const{Cell::new(false)};
+    static WINDOW:Cell<HWND>=const{Cell::new(std::ptr::null_mut())};
+    static ROUNDED:Cell<bool>=const{Cell::new(false)};
+    static EXIT:Cell<bool>=const{Cell::new(false)};
+}
+pub fn rounded() -> bool {
+    ROUNDED.with(Cell::get)
+}
+pub fn set_border(col: Color32) {
+    let hwnd = WINDOW.with(Cell::get);
+    if hwnd.is_null() {
+        return;
+    }
+    let colorref = u32::from(col.r()) | (u32::from(col.g()) << 8) | (u32::from(col.b()) << 16);
+    unsafe {
+        DwmSetWindowAttribute(hwnd, 34, (&colorref as *const u32).cast(), 4);
+    }
 }
 
 // Convert physical screen coordinates to the same point geometry the bar uses.
@@ -88,6 +112,11 @@ unsafe extern "system" fn chrome(
                 windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
                 return 0;
             }
+            CLOSE_APP => {
+                EXIT.with(|e| e.set(true));
+                windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
+                return 0;
+            }
             WM_NCHITTEST => {
                 let mut rect = RECT::default();
                 let mut cursor = POINT {
@@ -126,6 +155,9 @@ unsafe extern "system" fn chrome(
             WM_NCDESTROY => {
                 RemoveWindowSubclass(hwnd, Some(chrome), id);
                 HOOK.with(|h| h.set(false));
+                WINDOW.with(|w| w.set(std::ptr::null_mut()));
+                ROUNDED.with(|r| r.set(false));
+                EXIT.with(|e| e.set(false));
             }
             _ => {}
         }
@@ -141,6 +173,10 @@ unsafe extern "system" fn install_on_window(hwnd: HWND, _: LPARAM) -> i32 {
         && unsafe { SetWindowSubclass(hwnd, Some(chrome), 0x4E57, 0) } != 0
     {
         HOOK.with(|h| h.set(true));
+        WINDOW.with(|w| w.set(hwnd));
+        let pref = 2i32;
+        let ok = unsafe { DwmSetWindowAttribute(hwnd, 33, (&pref as *const i32).cast(), 4) } == 0;
+        ROUNDED.with(|r| r.set(ok));
         return 0;
     }
     1
@@ -252,14 +288,9 @@ impl App {
                 } else {
                     r.left() + 26.
                 };
-                label_at(
-                    p,
-                    pos2(x, mid),
-                    Align2::LEFT_CENTER,
-                    "NekoWatch",
-                    20.,
-                    c.text,
-                );
+                let brand = p.layout_no_wrap("NekoWatch".into(), font(20.), c.text);
+                let brand_w = brand.size().x;
+                p.galley(pos2(x, mid - brand.size().y * 0.5), brand, c.text);
                 if self.wizard.is_none() {
                     let paused = self.state.paused || !self.cfg.monitor.enabled;
                     let (state, col) = if self.preview {
@@ -278,20 +309,27 @@ impl App {
                         ("监测中", c.ok)
                     };
 
-                    p.circle_filled(pos2(x + 164., mid), 3.8, col);
-                    label_at(p, pos2(x + 178., mid), Align2::LEFT_CENTER, state, 14., col);
-                    text(
-                        p,
-                        x + 275.,
-                        mid,
-                        Align2::LEFT_CENTER,
-                        format!("每 {} 秒检测", self.cfg.monitor.interval),
-                        14.,
+                    let mut cursor = x + brand_w + 26.;
+                    p.circle_filled(pos2(cursor, mid), 3.8, col);
+                    cursor += 11.;
+                    let state_g = p.layout_no_wrap(state.into(), font(14.), col);
+                    let state_w = state_g.size().x;
+                    p.galley(pos2(cursor, mid - state_g.size().y * 0.5), state_g, col);
+                    cursor += state_w + 22.;
+
+                    let interval = format!("每 {} 秒检测", self.cfg.monitor.interval);
+                    let interval_g =
+                        p.layout_no_wrap(interval, FontId::proportional(13.5), c.muted);
+                    let interval_w = interval_g.size().x;
+                    p.galley(
+                        pos2(cursor, mid - interval_g.size().y * 0.5),
+                        interval_g,
                         c.muted,
                     );
+                    cursor += interval_w + 20.;
+
                     if !self.state.profile_name.is_empty() {
-                        let start = x + 394.;
-                        let width = edge - start - if self.cfg != self.draft { 90. } else { 22. };
+                        let width = edge - cursor - if self.cfg != self.draft { 90. } else { 22. };
                         if width > 90. {
                             let label =
                                 format!("{}  ·  {}", self.state.profile_name, self.cfg.clash.group);
@@ -302,7 +340,7 @@ impl App {
                             );
                             job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(width);
                             let g = p.layout_job(job);
-                            p.galley(pos2(start, mid - g.size().y / 2.), g, c.muted);
+                            p.galley(pos2(cursor, mid - g.size().y / 2.), g, c.muted);
                         }
                     }
                     if self.cfg != self.draft {

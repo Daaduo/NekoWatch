@@ -17,9 +17,10 @@ pub struct Colors {
     pub warn: Color32,
     pub bad: Color32,
 }
-// Keep long lists and compact windows scrollable without floating tracks over controls.
+// Show translucent floating scrollbars only when lists overflow so long rosters remain discoverable.
 pub fn vertical_scroll() -> ScrollArea {
-    ScrollArea::vertical().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+    ScrollArea::vertical()
+        .scroll_bar_visibility(scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
 }
 pub fn rgb(x: u32) -> Color32 {
     Color32::from_rgb((x >> 16) as u8, (x >> 8) as u8, x as u8)
@@ -45,11 +46,7 @@ impl Colors {
         }
     }
     pub fn action(self) -> Color32 {
-        if self.accent == rgb(0xbb482c) {
-            self.text
-        } else {
-            self.accent
-        }
+        self.accent
     }
     pub fn card(self) -> Frame {
         Frame::new()
@@ -97,12 +94,20 @@ impl Colors {
         v.widgets.inactive.fg_stroke.color = self.muted;
         v.widgets.hovered.fg_stroke.color = self.accent;
         v.widgets.active.fg_stroke.color = self.accent;
-        style.spacing.scroll.bar_width = 5.;
-        style.spacing.scroll.floating_width = 3.;
+        style.spacing.scroll.floating = true;
+        style.spacing.scroll.bar_width = 7.;
+        style.spacing.scroll.floating_width = 3.5;
+        style.spacing.scroll.floating_allocated_width = 0.;
+        style.spacing.scroll.bar_inner_margin = 4.;
+        style.spacing.scroll.bar_outer_margin = 4.;
+        style.spacing.scroll.handle_min_length = 32.;
         style.spacing.scroll.foreground_color = true;
-        style.spacing.scroll.interact_handle_opacity = 0.7;
-        style.spacing.scroll.active_handle_opacity = 0.35;
-        style.spacing.scroll.dormant_handle_opacity = 0.16;
+        style.spacing.scroll.dormant_background_opacity = 0.;
+        style.spacing.scroll.active_background_opacity = 0.;
+        style.spacing.scroll.interact_background_opacity = 0.;
+        style.spacing.scroll.dormant_handle_opacity = 0.22;
+        style.spacing.scroll.active_handle_opacity = 0.44;
+        style.spacing.scroll.interact_handle_opacity = 0.78;
         style.visuals = v;
         style.animation_time = 0.16;
         style.spacing.item_spacing = vec2(10., 11.);
@@ -407,12 +412,34 @@ pub fn button(ui: &mut Ui, c: Colors, label: &str, primary: bool) -> bool {
     .on_hover_cursor(CursorIcon::PointingHand)
     .clicked()
 }
+pub fn segment_bar(ui: &mut Ui, c: Colors, add_contents: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(c.soft)
+        .corner_radius(8)
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                add_contents(ui);
+            });
+        });
+}
 pub fn segment(ui: &mut Ui, c: Colors, label: &str, selected: bool) -> bool {
     let strength = if motion(ui.ctx()) == 0 {
         if selected { 1. } else { 0. }
     } else {
         ui.ctx()
             .animate_bool_with_time(ui.next_auto_id().with(("segment", label)), selected, 0.16)
+    };
+    let fill = if strength > 0.01 {
+        c.soft.lerp_to_gamma(c.surface, strength)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if selected {
+        Stroke::new(1_f32, c.border.gamma_multiply(0.65))
+    } else {
+        Stroke::NONE
     };
     ui.add(
         Button::new(RichText::new(label).size(13.).color(if selected {
@@ -422,11 +449,71 @@ pub fn segment(ui: &mut Ui, c: Colors, label: &str, selected: bool) -> bool {
         }))
         .min_size(vec2(34., 26.))
         .corner_radius(6)
-        .fill(c.tint.gamma_multiply(strength))
-        .stroke(Stroke::NONE),
+        .fill(fill)
+        .stroke(stroke),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
     .clicked()
+}
+pub fn chip(ui: &mut Ui, c: Colors, label: &str, active: bool) -> bool {
+    ui.add(
+        Button::new(
+            RichText::new(label)
+                .size(12.5)
+                .color(if active { c.accent } else { c.text }),
+        )
+        .min_size(vec2(36., 26.))
+        .corner_radius(7)
+        .fill(if active { c.tint } else { c.soft })
+        .stroke(Stroke::new(
+            1_f32,
+            if active {
+                c.accent.gamma_multiply(0.45)
+            } else {
+                c.border.gamma_multiply(0.75)
+            },
+        )),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
+    .clicked()
+}
+pub fn fold_header(ui: &mut Ui, c: Colors, label: &str, folded: bool) -> bool {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(13.), c.muted);
+    let size = vec2(galley.size().x + 26., 26.);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), !folded, label));
+    let hover = hover_amount(ui, &resp);
+    let p = ui.painter();
+    if hover > 0. {
+        p.rect_filled(rect, 6, c.bg.lerp_to_gamma(c.soft, hover));
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, 6, (1., c.accent), StrokeKind::Inside);
+    }
+    let ink = c.muted.lerp_to_gamma(c.text, hover);
+    let at = pos2(rect.left() + 9., rect.center().y);
+    let pts = if folded {
+        vec![
+            at + vec2(-2., -3.5),
+            at + vec2(2.5, 0.),
+            at + vec2(-2., 3.5),
+        ]
+    } else {
+        vec![
+            at + vec2(-3.5, -2.),
+            at + vec2(0., 2.5),
+            at + vec2(3.5, -2.),
+        ]
+    };
+    p.add(Shape::line(pts, Stroke::new(1.4_f32, ink)));
+    p.galley(
+        pos2(rect.left() + 18., rect.center().y - galley.size().y * 0.5),
+        galley,
+        ink,
+    );
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 pub fn dot(ui: &mut Ui, col: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(9., 16.), Sense::hover());
@@ -532,12 +619,12 @@ pub fn label_at(p: &Painter, pos: Pos2, anchor: Align2, s: impl ToString, sz: f3
 }
 pub fn tag(ui: &mut Ui, c: Colors, s: &str, col: Color32) -> Response {
     ui.add(
-        Button::new(RichText::new(s).size(12.5).color(col))
-            .fill(c.surface.lerp_to_gamma(col, 0.095))
-            .stroke(Stroke::NONE)
+        Button::new(RichText::new(s).size(12.).color(col))
+            .fill(c.surface.lerp_to_gamma(col, 0.08))
+            .stroke(Stroke::new(1_f32, c.surface.lerp_to_gamma(col, 0.22)))
             .sense(Sense::hover())
-            .corner_radius(14)
-            .min_size(vec2(0., 27.)),
+            .corner_radius(6)
+            .min_size(vec2(0., 22.)),
     )
 }
 pub fn dialog_title(ui: &mut Ui, c: Colors, name: &str) -> bool {

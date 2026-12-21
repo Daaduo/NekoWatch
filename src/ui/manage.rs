@@ -88,7 +88,7 @@ impl App {
         let w = ui.available_width();
         let side = (w * 0.32).clamp(235., 356.);
         let gap = ui.spacing().item_spacing.x;
-        let h = (ui.ctx().screen_rect().height() - 119.).max(400.);
+        let h = ui.available_height().max(400.);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(side, h), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(side);
@@ -348,11 +348,13 @@ impl App {
                         .desired_width(ui.available_width() * 0.32)
                         .hint_text("搜索节点名称"),
                 );
-                for (i, t) in ["全部节点", "异常", "使用中"].iter().enumerate() {
-                    if segment(ui, c, t, self.node_filter == i) {
-                        self.node_filter = i;
+                segment_bar(ui, c, |ui| {
+                    for (i, t) in ["全部节点", "异常", "使用中"].iter().enumerate() {
+                        if segment(ui, c, t, self.node_filter == i) {
+                            self.node_filter = i;
+                        }
                     }
-                }
+                });
                 ui.add_space((ui.available_width() - 240.).max(0.));
                 let orders = ["名单顺序", "延迟优先", "达标率优先", "稳定评分"];
                 ComboBox::from_id_salt("node-order")
@@ -448,18 +450,61 @@ impl App {
                     if !list.is_empty() && items.is_empty() {
                         small(ui, c, "该组没有匹配的节点");
                     }
-                    let nw=(ui.available_width()-667.).clamp(125.,290.);
-                    if !items.is_empty(){
-                        let (r,_)=ui.allocate_exact_size(vec2(ui.available_width(),32.),Sense::hover());
-                        let p=ui.painter();
-                        p.rect_filled(r,6,c.soft);
-                        let x=r.left()+44.;
-                        let y=r.center().y;
-                        text(p,x,y,Align2::LEFT_CENTER,"节点名称",12.,c.muted);
-                        for (dx,label) in [(65.,"1 小时趋势"),(185.,"当前延迟"),(308.,"达标率 / P95"),(422.,"稳定评分")]{
-                            text(p,x+nw+dx,y,Align2::CENTER_CENTER,label,12.,c.muted);
-                        }
-                        text(p,r.right()-81.,y,Align2::CENTER_CENTER,"操作",12.,c.muted);
+                    let col_gap = ui.spacing().item_spacing.x;
+                    let spark_w = 116.;
+                    let ms_w = 99.;
+                    let rate_w = 120.;
+                    let score_w = 86.;
+                    let nw = (ui.available_width() - 667.).clamp(125., 290.);
+                    if !items.is_empty() {
+                        let (r, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+                        let p = ui.painter();
+                        p.rect_filled(r, 6, c.soft);
+                        let x = r.left() + 12. + 22. + col_gap;
+                        let y = r.center().y;
+                        let c_spark = x + nw + col_gap;
+                        let c_ms = c_spark + spark_w + col_gap;
+                        let c_rate = c_ms + ms_w + col_gap;
+                        let c_score = c_rate + rate_w + col_gap;
+                        text(p, x, y, Align2::LEFT_CENTER, "节点名称", 12., c.muted);
+                        text(
+                            p,
+                            c_spark + spark_w * 0.5,
+                            y,
+                            Align2::CENTER_CENTER,
+                            "1 小时趋势",
+                            12.,
+                            c.muted,
+                        );
+                        text(
+                            p,
+                            c_ms + ms_w * 0.5,
+                            y,
+                            Align2::CENTER_CENTER,
+                            "当前延迟",
+                            12.,
+                            c.muted,
+                        );
+                        text(
+                            p,
+                            c_rate + rate_w * 0.5,
+                            y,
+                            Align2::CENTER_CENTER,
+                            "达标率 / P95",
+                            12.,
+                            c.muted,
+                        );
+                        text(
+                            p,
+                            c_score + score_w * 0.5,
+                            y,
+                            Align2::CENTER_CENTER,
+                            "稳定评分",
+                            12.,
+                            c.muted,
+                        );
+                        text(p, r.right() - 62., y, Align2::CENTER_CENTER, "操作", 12., c.muted);
                     }
                     let progress=reveal(ui.ctx(),if idx==0{"primary-nodes"}else{"backup-nodes"},(self.node_filter,self.node_sort,&self.node_query,items.len()),0.44);
                     for (order,(i, n, _, stats)) in items.into_iter().enumerate() {
@@ -572,19 +617,20 @@ impl App {
                                     ui.add_sized([86.,31.],Label::new(RichText::new(label).color(if best {c.ok}else{c.muted}))).on_hover_text("本次测速与最近最多 9 轮自动采样的稳定评分。分数越高越稳定，优选仅供参考。");
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.menu_button("…", &mut menu).response.on_hover_text("更多");
-                                        if ui
-                                            .add_enabled(
-                                                self.connected
-                                                    && !self.busy
-                                                    && tracked
-                                                    && !active
-                                                    && self
-                                                        .state
-                                                        .available
-                                                        .contains(&self.state.current),
-                                                Button::new(RichText::new(if active {"在用"} else {"切换"}).color(c.accent)).frame(false),
-                                            )
-                                            .clicked()
+                                        if !active
+                                            && ui
+                                                .add_enabled(
+                                                    self.connected
+                                                        && !self.busy
+                                                        && tracked
+                                                        && self
+                                                            .state
+                                                            .available
+                                                            .contains(&self.state.current),
+                                                    Button::new(RichText::new("切换").color(c.accent))
+                                                        .frame(false),
+                                                )
+                                                .clicked()
                                         {
                                             self.confirm = Some(Request::Switch {
                                                 from: self.state.current.clone(),
@@ -672,29 +718,57 @@ impl App {
                 tag(ui, c, "当前在用", c.ok);
             }
         });
-        ui.horizontal(|ui| {
-            if let Some(last) = &self.state.last {
-                let v = last.values.get(&n).copied();
-                let value = match v {
-                    Some(0) => "失败".into(),
-                    Some(x) => x.to_string(),
-                    None => "—".into(),
-                };
-                ui.label(
-                    RichText::new(value)
-                        .font(digits(self.tray_options.digits, 54.))
-                        .color(if self.stale() { c.muted } else { c.accent }),
-                )
-                .on_hover_text(latency(last, &n));
-                if v.is_some_and(|x| x > 0) {
-                    small(ui, c, "ms");
-                }
+        let (head, head_res) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::hover());
+        let p = ui.painter();
+        if let Some(last) = &self.state.last {
+            let v = last.values.get(&n).copied();
+            let value = match v {
+                Some(0) => "失败".into(),
+                Some(x) => x.to_string(),
+                None => "—".into(),
+            };
+            let col = if self.stale() {
+                c.muted
+            } else if v == Some(0) {
+                c.bad
+            } else if v.is_some_and(|x| x > self.cfg.monitor.max_latency) {
+                c.warn
+            } else {
+                c.accent
+            };
+            let bounds = p.text(
+                pos2(head.left(), head.center().y),
+                Align2::LEFT_CENTER,
+                &value,
+                digits(
+                    self.tray_options.digits,
+                    if value.len() > 3 { 42. } else { 52. },
+                ),
+                col,
+            );
+            if v.is_some_and(|x| x > 0) {
+                text(
+                    p,
+                    bounds.right() + 6.,
+                    bounds.bottom() - 12.,
+                    Align2::LEFT_CENTER,
+                    "ms",
+                    14.,
+                    c.muted,
+                );
             }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                small(ui, c, "近 15 分钟趋势")
-            });
-        });
+            head_res.on_hover_text(latency(last, &n));
+        }
+        text(
+            p,
+            head.right(),
+            head.center().y,
+            Align2::RIGHT_CENTER,
+            "近 15 分钟趋势",
+            12.5,
+            c.muted,
+        );
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 102.), Sense::hover());
         let graph = r.with_max_y(r.bottom() - 22.).shrink2(vec2(7., 3.));
         for t in [0., 0.5, 1.] {
@@ -728,13 +802,15 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
-            for (index, (label, _)) in RANGES.iter().enumerate().take(4) {
-                if segment(ui, c, label, self.custom.is_none() && self.range == index) {
-                    self.range = index;
-                    self.custom = None;
-                    self.span();
+            segment_bar(ui, c, |ui| {
+                for (index, (label, _)) in RANGES.iter().enumerate().take(4) {
+                    if segment(ui, c, label, self.custom.is_none() && self.range == index) {
+                        self.range = index;
+                        self.custom = None;
+                        self.span();
+                    }
                 }
-            }
+            });
             ui.menu_button("自定义", |ui| {
                 ui.horizontal(|ui| self.date_query(ui));
             });
@@ -840,15 +916,17 @@ impl App {
             ui.add_space(14.);
             ui.horizontal(|ui| {
                 ui.spacing_mut().interact_size.y = 34.;
-                for (i, label) in ["全部切换", "自动", "手动", "异常", "所有事件"]
-                    .iter()
-                    .enumerate()
-                {
-                    if segment(ui, c, label, self.filter == i) {
-                        self.filter = i;
-                        self.period = 0;
+                segment_bar(ui, c, |ui| {
+                    for (i, label) in ["全部切换", "自动", "手动", "异常", "所有事件"]
+                        .iter()
+                        .enumerate()
+                    {
+                        if segment(ui, c, label, self.filter == i) {
+                            self.filter = i;
+                            self.period = 0;
+                        }
                     }
-                }
+                });
                 ui.add_space(
                     (ui.available_width() - if self.find.is_empty() { 302. } else { 358. }).max(0.),
                 );
@@ -863,7 +941,7 @@ impl App {
                 {
                     self.period = 0;
                 }
-                if !self.find.is_empty() && segment(ui, c, "清除", false) {
+                if !self.find.is_empty() && chip(ui, c, "清除", false) {
                     self.find.clear();
                     self.period = 0;
                 }
@@ -929,11 +1007,11 @@ impl App {
             if let Some(r) = dashboard::event_list(ui, c, &page, false, &self.history) {
                 self.selected = Some(r);
             }
-            ui.add_space((ui.ctx().screen_rect().height() - ui.cursor().top() - 88.).max(0.));
             if filtered.is_empty() {
                 ui.add_space(12.);
                 small(ui, c, "暂无匹配事件。可切换到「所有事件」或清除搜索。");
             }
+            ui.add_space((ui.available_height() - 42.).max(8.));
             ui.horizontal(|ui| {
                 small(
                     ui,
@@ -945,19 +1023,20 @@ impl App {
                         end + 1
                     ),
                 );
-                ui.add_space((ui.available_width() - 166.).max(0.));
-                if ui
-                    .add_enabled(self.period > 0, Button::new("上一页"))
-                    .clicked()
-                {
-                    self.period -= 1;
-                }
-                if ui
-                    .add_enabled(self.period < end, Button::new("下一页"))
-                    .clicked()
-                {
-                    self.period += 1;
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(self.period < end, Button::new("下一页"))
+                        .clicked()
+                    {
+                        self.period += 1;
+                    }
+                    if ui
+                        .add_enabled(self.period > 0, Button::new("上一页"))
+                        .clicked()
+                    {
+                        self.period -= 1;
+                    }
+                });
             });
         });
     }
@@ -1151,7 +1230,10 @@ impl App {
         };
         ui.spacing_mut().item_spacing.x = gap;
         let w = ui.available_width() - side - ui.spacing().item_spacing.x * 2. - 1.;
-        ui.horizontal_top(|ui| {
+        let viewport_h = ui.available_height();
+        let top = ui.cursor().top();
+        let mut sep_x = 0.;
+        let row = ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(side, 0.), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(side);
                 ui.spacing_mut().item_spacing = vec2(
@@ -1164,12 +1246,12 @@ impl App {
                 );
                 page_title(ui, "策略配置");
                 ui.add_space(8.);
+                let running = self.connected
+                    && self.cfg.monitor.enabled
+                    && !self.state.paused
+                    && !self.state.locked;
                 ui.horizontal(|ui| {
                     small(ui, c, "切换方式");
-                    let running = self.connected
-                        && self.cfg.monitor.enabled
-                        && !self.state.paused
-                        && !self.state.locked;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         tag(
                             ui,
@@ -1192,7 +1274,16 @@ impl App {
                     Mode::Score,
                 ] {
                     let active = mode == self.draft.strategy.mode;
+                    let saved = mode == self.cfg.strategy.mode;
                     let (r, res) = ui.allocate_exact_size(vec2(side, 39.), Sense::click());
+                    res.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::Button,
+                            ui.is_enabled(),
+                            active,
+                            mode.title(),
+                        )
+                    });
                     let amount = hover_amount(ui, &res);
                     let p = ui.painter();
                     p.rect_filled(
@@ -1212,6 +1303,13 @@ impl App {
                         15.,
                         if active { c.accent } else { c.text },
                     );
+                    if saved {
+                        p.circle_filled(
+                            r.right_center() - vec2(if active { 34. } else { 18. }, 0.),
+                            3.5,
+                            if running { c.ok } else { c.muted },
+                        );
+                    }
                     if active {
                         label_at(
                             p,
@@ -1222,7 +1320,20 @@ impl App {
                             c.accent,
                         );
                     }
-                    if res.on_hover_cursor(CursorIcon::PointingHand).clicked() && !active {
+                    if res
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(if saved {
+                            if running {
+                                "当前正在执行的策略"
+                            } else {
+                                "当前已保存的策略"
+                            }
+                        } else {
+                            "点击切换为草稿并查看说明"
+                        })
+                        .clicked()
+                        && !active
+                    {
                         self.sim = None;
                         if mode == Mode::Guard {
                             self.draft = self.draft.protection();
@@ -1242,17 +1353,21 @@ impl App {
                     self.report = Report::Week;
                 }
             });
-            let (r, _) = ui.allocate_exact_size(
-                vec2(1., (ui.ctx().screen_rect().height() - 160.).max(409.)),
-                Sense::hover(),
-            );
-            ui.painter().rect_filled(r, 0, c.border);
+            let (r, _) = ui.allocate_exact_size(vec2(1., 1.), Sense::hover());
+            sep_x = r.center().x;
             ui.allocate_ui_with_layout(vec2(w, 0.), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(w);
                 ui.spacing_mut().item_spacing.x = 10.;
                 self.policy_detail(ui);
             });
         });
+        let bottom = row
+            .response
+            .rect
+            .bottom()
+            .max(top + (viewport_h - 4.).max(320.));
+        ui.painter()
+            .vline(sep_x, top..=bottom, (1_f32, c.border.gamma_multiply(0.75)));
     }
     fn reset_policy(&mut self) {
         let d = config::defaults();
@@ -1639,11 +1754,26 @@ impl App {
         if switch_row(ui, c, "跟随系统", "", &mut system) {
             self.tray_options.desktop = if system { 4 } else { self.theme_id };
         }
+        let preview_t = reveal(
+            ui.ctx(),
+            "appearance-cards",
+            (
+                self.tray_options.layout,
+                self.tray_options.digits,
+                self.tray_options.motion,
+            ),
+            0.26,
+        );
+        let slide_time = match self.tray_options.motion {
+            0 => 0.0_f32,
+            1 => 0.16_f32,
+            _ => 0.28_f32,
+        };
         let w = (ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.;
         ui.horizontal(|ui| {
             for (id, label) in [(1, "雾蓝"), (2, "暗夜"), (3, "暖白")] {
                 let tone = Colors::get(id);
-                let (r, res) = ui.allocate_exact_size(vec2(w, 138.), Sense::click());
+                let (r, res) = ui.allocate_exact_size(vec2(w, 142.), Sense::click());
                 let over = hover_amount(ui, &res);
                 let p = ui.painter();
                 let on = choice == id;
@@ -1657,7 +1787,7 @@ impl App {
                     r,
                     12,
                     (
-                        if on { 2. } else { 1. },
+                        if on { 2_f32 } else { 1_f32 },
                         if on || res.has_focus() {
                             c.accent
                         } else {
@@ -1668,51 +1798,164 @@ impl App {
                 );
                 let r2 = Rect::from_center_size(
                     r.center() - vec2(0., 15. + over * 2.),
-                    vec2((w - 28.).min(186.), 90.),
+                    vec2((w - 28.).min(192.), 92.),
                 );
                 p.rect_filled(r2, 7, tone.bg);
-                p.rect_stroke(r2, 7, (1., tone.border), StrokeKind::Inside);
+                p.rect_stroke(r2, 7, (1_f32, tone.border), StrokeKind::Inside);
                 let x = r2.left();
                 let y = r2.top();
                 let k = r2.width() / 180.;
                 let at = |a: f32, b: f32| pos2(x + a * k, y + b);
-                p.rect_filled(Rect::from_min_max(at(1., 1.), at(16., 89.)), 6, tone.nav);
+                // Sidebar rail shared by all layouts.
+                p.rect_filled(Rect::from_min_max(at(1., 1.), at(16., 91.)), 6, tone.nav);
                 for row in 0..4 {
                     let v = row as f32 * 18. + 17.;
                     p.circle_filled(
-                        at(8., v),
-                        2.4,
+                        at(8.5, v),
+                        2.3,
                         if row == 0 { tone.accent } else { tone.muted },
                     );
-                    if row == 1 {
-                        p.rect_filled(
-                            Rect::from_min_max(at(20., v - 7.), at(73., v + 8.)),
-                            3,
-                            tone.tint,
-                        );
-                    }
-                    p.line_segment([at(25., v), at(56., v)], (2., tone.muted));
-                    p.circle_filled(at(65., v), 2., tone.ok);
                 }
-                p.vline(at(77., 0.).x, y + 5.0..=y + 85., (1., tone.border));
-                p.text(
-                    at(86., 24.),
-                    Align2::LEFT_CENTER,
-                    "186",
-                    digits(self.tray_options.digits, 23.),
-                    tone.accent,
-                );
-                p.rect_filled(
-                    Rect::from_min_max(at(142., 16.), at(172., 27.)),
-                    4,
-                    tone.accent,
-                );
-                let pts = [0., 6., 3., 11., 4., 8., 1., 23., 3., 7., 4., 13., 6., 9.]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| at(86. + i as f32 * 6.35, 74. - v))
-                    .collect();
-                p.add(Shape::line(pts, Stroke::new(1.5_f32, tone.accent)));
+                let mut mp = p.clone();
+                mp.multiply_opacity(0.65 + 0.35 * preview_t);
+                let lift = (1. - preview_t) * 2.5;
+                match self.tray_options.layout {
+                    0 => {
+                        // Split overview: left node list + right hero & trend.
+                        for row in 0..4 {
+                            let v = row as f32 * 18. + 17.;
+                            if row == 1 {
+                                mp.rect_filled(
+                                    Rect::from_min_max(at(21., v - 7.), at(74., v + 8.)),
+                                    3,
+                                    tone.tint,
+                                );
+                            }
+                            mp.line_segment([at(26., v), at(57., v)], (2_f32, tone.muted));
+                            mp.circle_filled(at(66., v), 2., tone.ok);
+                        }
+                        mp.vline(at(78., 0.).x, y + 6.0..=y + 86., (1_f32, tone.border));
+                        mp.text(
+                            at(87., 25. + lift),
+                            Align2::LEFT_CENTER,
+                            "186",
+                            digits(self.tray_options.digits, 22.),
+                            tone.accent,
+                        );
+                        mp.rect_filled(
+                            Rect::from_min_max(at(143., 17.), at(172., 28.)),
+                            4,
+                            tone.accent,
+                        );
+                        let pts = [0., 6., 3., 11., 4., 8., 1., 23., 3., 7., 4., 13., 6., 9.]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| at(87. + i as f32 * 6.3, 76. - v))
+                            .collect();
+                        mp.add(Shape::line(pts, Stroke::new(1.5_f32, tone.accent)));
+                    }
+                    1 => {
+                        // Classic card: top metric strip + bottom chart & node cards.
+                        let top_card = Rect::from_min_max(at(22., 8.), at(173., 37.));
+                        mp.rect_filled(top_card, 4, tone.surface);
+                        mp.rect_stroke(top_card, 4, (0.8_f32, tone.border), StrokeKind::Inside);
+                        mp.text(
+                            at(29., 22. + lift),
+                            Align2::LEFT_CENTER,
+                            "186",
+                            digits(self.tray_options.digits, 15.),
+                            tone.accent,
+                        );
+                        for col in 0..3 {
+                            let cx = 74. + col as f32 * 33.;
+                            mp.vline(
+                                at(cx - 5., 0.).x,
+                                y + 13.0..=y + 31.,
+                                (0.8_f32, tone.border),
+                            );
+                            mp.line_segment(
+                                [at(cx, 17.), at(cx + 18., 17.)],
+                                (1.5_f32, tone.muted),
+                            );
+                            mp.line_segment([at(cx, 26.), at(cx + 22., 26.)], (2.5_f32, tone.text));
+                        }
+                        let chart_card = Rect::from_min_max(at(22., 42.), at(118., 85.));
+                        mp.rect_filled(chart_card, 4, tone.surface);
+                        mp.rect_stroke(chart_card, 4, (0.8_f32, tone.border), StrokeKind::Inside);
+                        let pts = [2., 7., 5., 12., 8., 15., 6., 18., 10., 13.]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| at(28. + i as f32 * 9.2, 76. - v))
+                            .collect();
+                        mp.add(Shape::line(pts, Stroke::new(1.4_f32, tone.accent)));
+                        let list_card = Rect::from_min_max(at(123., 42.), at(173., 85.));
+                        mp.rect_filled(list_card, 4, tone.surface);
+                        mp.rect_stroke(list_card, 4, (0.8_f32, tone.border), StrokeKind::Inside);
+                        for row in 0..3 {
+                            let ry = 51. + row as f32 * 12.;
+                            if row == 0 {
+                                mp.rect_filled(
+                                    Rect::from_min_max(at(126., ry - 4.5), at(170., ry + 4.5)),
+                                    2,
+                                    tone.tint,
+                                );
+                            }
+                            mp.line_segment([at(130., ry), at(154., ry)], (1.8_f32, tone.muted));
+                            mp.circle_filled(at(164., ry), 1.8, tone.ok);
+                        }
+                    }
+                    _ => {
+                        // Dashboard instrument: circular gauge + metric strip + bottom split cards.
+                        let top_card = Rect::from_min_max(at(22., 7.), at(173., 44.));
+                        mp.rect_filled(top_card, 4, tone.surface);
+                        mp.rect_stroke(top_card, 4, (0.8_f32, tone.border), StrokeKind::Inside);
+                        let gc = at(42., 25.5);
+                        let gr = 13.5 * k.min(1.0);
+                        mp.circle_stroke(gc, gr, Stroke::new(2.2_f32, tone.border));
+                        let arc: Vec<Pos2> = (0..=18)
+                            .map(|i| {
+                                let a = (135. + 210. * (i as f32 / 18.)).to_radians();
+                                gc + Vec2::angled(a) * gr
+                            })
+                            .collect();
+                        mp.add(Shape::line(arc, Stroke::new(2.2_f32, tone.accent)));
+                        mp.text(
+                            gc + vec2(0., lift * 0.5),
+                            Align2::CENTER_CENTER,
+                            "186",
+                            digits(self.tray_options.digits, 9.5),
+                            tone.accent,
+                        );
+                        for col in 0..3 {
+                            let cx = 70. + col as f32 * 34.;
+                            mp.line_segment(
+                                [at(cx, 18.), at(cx + 18., 18.)],
+                                (1.5_f32, tone.muted),
+                            );
+                            mp.line_segment(
+                                [at(cx, 28.), at(cx + 22., 28.)],
+                                (2.5_f32, if col == 0 { tone.ok } else { tone.text }),
+                            );
+                        }
+                        let chart_card = Rect::from_min_max(at(22., 49.), at(118., 86.));
+                        mp.rect_filled(chart_card, 4, tone.surface);
+                        mp.rect_stroke(chart_card, 4, (0.8_f32, tone.border), StrokeKind::Inside);
+                        let pts = [3., 8., 6., 14., 9., 11., 16., 10., 13., 9.]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| at(28. + i as f32 * 9.2, 79. - v))
+                            .collect();
+                        mp.add(Shape::line(pts, Stroke::new(1.4_f32, tone.accent)));
+                        let list_card = Rect::from_min_max(at(123., 49.), at(173., 86.));
+                        mp.rect_filled(list_card, 4, tone.surface);
+                        mp.rect_stroke(list_card, 4, (0.8_f32, tone.border), StrokeKind::Inside);
+                        for row in 0..3 {
+                            let ry = 57. + row as f32 * 10.5;
+                            mp.line_segment([at(129., ry), at(154., ry)], (1.8_f32, tone.muted));
+                            mp.circle_filled(at(164., ry), 1.8, tone.ok);
+                        }
+                    }
+                }
                 let y = r.bottom() - 17.;
                 p.circle_filled(pos2(r.left() + 18., y), 5., tone.accent);
                 label_at(
@@ -1733,76 +1976,412 @@ impl App {
             }
         });
         let p = &mut self.tray_options;
-        for (name, note, sel, items) in [
-            (
-                "总览布局",
-                "左侧节点，右侧趋势",
-                &mut p.layout,
-                &["双栏", "经典卡片", "仪表盘"][..],
-            ),
-            (
-                "数字字体",
-                "主窗口与 Mini 的读数",
-                &mut p.digits,
-                &["经典衬线", "现代无衬线", "等宽数字"][..],
-            ),
-            (
-                "Mini 主题",
-                "可单独为小窗配色",
-                &mut p.theme,
-                &["跟随主窗口", "雾蓝", "暗夜", "暖白"][..],
-            ),
-            (
-                "动效强度",
-                "遵循 Windows 动画设置",
-                &mut p.motion,
-                &["关闭", "轻柔", "丰富"][..],
-            ),
-        ] {
-            rule(ui, c);
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(163.);
-                    ui.spacing_mut().item_spacing.y = 3.;
-                    title(ui, name);
-                    small(ui, c, note);
-                });
-                Frame::new()
-                    .fill(c.soft)
-                    .corner_radius(8)
-                    .inner_margin(3)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.;
-                            let w = (ui.available_width() - 2. * (items.len() - 1) as f32)
-                                / items.len() as f32;
-                            for (i, n) in items.iter().enumerate() {
-                                let selected = *sel == i as u8;
-                                let b =
-                                    Button::new(RichText::new(*n).size(13.).color(if selected {
-                                        c.accent
-                                    } else {
-                                        c.muted
-                                    }))
-                                    .stroke(Stroke::NONE)
-                                    .fill(if selected {
-                                        c.surface
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .corner_radius(6);
-                                if ui
-                                    .add_sized([w, 30.], b)
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    *sel = i as u8;
-                                }
-                            }
-                        });
-                    });
+
+        // Helper for animated sliding-thumb segmented tracks.
+        let layout_note = match p.layout {
+            1 => "顶部读数，卡片分栏",
+            2 => "顶部表盘，多维状态",
+            _ => "左侧节点，右侧趋势",
+        };
+        let digits_note = match p.digits {
+            1 => "现代无衬线 · 干练清晰",
+            2 => "等宽数字 · 严格对齐",
+            _ => "经典衬线 · 杂志读数",
+        };
+        let motion_note = match p.motion {
+            0 => "立即切换，无过渡动画",
+            2 => "弹性入场与层次过渡",
+            _ => "柔和淡入与平滑切换",
+        };
+
+        // 1. Overview layout selector with visual wireframes.
+        rule(ui, c);
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(163.);
+                ui.spacing_mut().item_spacing.y = 3.;
+                title(ui, "总览布局");
+                small(ui, c, layout_note);
             });
-        }
+            Frame::new()
+                .fill(c.soft)
+                .corner_radius(9)
+                .inner_margin(4)
+                .show(ui, |ui| {
+                    let count = 3usize;
+                    let gap = 3.;
+                    let cell_w = (ui.available_width() - gap * (count - 1) as f32) / count as f32;
+                    let cell_h = 54.;
+                    let (track_rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), cell_h), Sense::hover());
+                    let slide = ui.ctx().animate_value_with_time(
+                        ui.id().with("layout-slide"),
+                        p.layout.min(2) as f32,
+                        slide_time,
+                    );
+                    let thumb = Rect::from_min_size(
+                        pos2(track_rect.left() + slide * (cell_w + gap), track_rect.top()),
+                        vec2(cell_w, cell_h),
+                    );
+                    ui.painter().rect_filled(thumb, 7, c.surface);
+                    ui.painter().rect_stroke(
+                        thumb,
+                        7,
+                        (1_f32, c.accent.gamma_multiply(0.38)),
+                        StrokeKind::Inside,
+                    );
+                    for (i, name) in ["双栏", "经典卡片", "仪表盘"].iter().enumerate() {
+                        let cell = Rect::from_min_size(
+                            pos2(
+                                track_rect.left() + i as f32 * (cell_w + gap),
+                                track_rect.top(),
+                            ),
+                            vec2(cell_w, cell_h),
+                        );
+                        let res =
+                            ui.interact(cell, ui.id().with(("layout-opt", i)), Sense::click());
+                        let selected = p.layout == i as u8;
+                        let hover = hover_amount(ui, &res);
+                        let painter = ui.painter();
+                        if !selected && hover > 0. {
+                            painter.rect_filled(cell, 7, c.surface.gamma_multiply(0.45 * hover));
+                        }
+                        let icon_col = if selected {
+                            c.accent
+                        } else {
+                            c.muted.lerp_to_gamma(c.text, hover * 0.5)
+                        };
+                        let box_r = Rect::from_center_size(
+                            pos2(cell.center().x, cell.top() + 18.),
+                            vec2(38., 22.),
+                        );
+                        painter.rect_stroke(
+                            box_r,
+                            3,
+                            (1_f32, icon_col.gamma_multiply(0.55)),
+                            StrokeKind::Inside,
+                        );
+                        let bx = box_r.left();
+                        let by = box_r.top();
+                        match i {
+                            0 => {
+                                painter.rect_filled(
+                                    Rect::from_min_max(
+                                        pos2(bx + 2.5, by + 2.5),
+                                        pos2(bx + 13., by + 19.5),
+                                    ),
+                                    2,
+                                    icon_col.gamma_multiply(0.26),
+                                );
+                                painter.line_segment(
+                                    [pos2(bx + 17., by + 7.), pos2(bx + 29., by + 7.)],
+                                    (2_f32, icon_col),
+                                );
+                                painter.line_segment(
+                                    [pos2(bx + 17., by + 15.), pos2(bx + 34., by + 12.)],
+                                    (1.5_f32, icon_col.gamma_multiply(0.75)),
+                                );
+                            }
+                            1 => {
+                                painter.rect_filled(
+                                    Rect::from_min_max(
+                                        pos2(bx + 2.5, by + 2.5),
+                                        pos2(bx + 35.5, by + 9.),
+                                    ),
+                                    2,
+                                    icon_col.gamma_multiply(0.32),
+                                );
+                                painter.rect_filled(
+                                    Rect::from_min_max(
+                                        pos2(bx + 2.5, by + 11.5),
+                                        pos2(bx + 23.5, by + 19.5),
+                                    ),
+                                    2,
+                                    icon_col.gamma_multiply(0.20),
+                                );
+                                painter.rect_filled(
+                                    Rect::from_min_max(
+                                        pos2(bx + 26., by + 11.5),
+                                        pos2(bx + 35.5, by + 19.5),
+                                    ),
+                                    2,
+                                    icon_col.gamma_multiply(0.20),
+                                );
+                            }
+                            _ => {
+                                painter.circle_stroke(
+                                    pos2(bx + 9.5, by + 7.5),
+                                    4.2,
+                                    Stroke::new(1.6_f32, icon_col),
+                                );
+                                painter.line_segment(
+                                    [pos2(bx + 17., by + 6.), pos2(bx + 34., by + 6.)],
+                                    (1.8_f32, icon_col.gamma_multiply(0.7)),
+                                );
+                                painter.line_segment(
+                                    [pos2(bx + 17., by + 10.), pos2(bx + 29., by + 10.)],
+                                    (1.4_f32, icon_col.gamma_multiply(0.45)),
+                                );
+                                painter.rect_filled(
+                                    Rect::from_min_max(
+                                        pos2(bx + 2.5, by + 13.5),
+                                        pos2(bx + 24., by + 19.5),
+                                    ),
+                                    2,
+                                    icon_col.gamma_multiply(0.22),
+                                );
+                                painter.rect_filled(
+                                    Rect::from_min_max(
+                                        pos2(bx + 26., by + 13.5),
+                                        pos2(bx + 35.5, by + 19.5),
+                                    ),
+                                    2,
+                                    icon_col.gamma_multiply(0.22),
+                                );
+                            }
+                        }
+                        text(
+                            painter,
+                            cell.center().x,
+                            cell.bottom() - 11.,
+                            Align2::CENTER_CENTER,
+                            *name,
+                            12.5,
+                            if selected { c.accent } else { c.muted },
+                        );
+                        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            p.layout = i as u8;
+                        }
+                    }
+                });
+        });
+
+        // 2. Digit font selector with live specimen glyphs.
+        rule(ui, c);
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(163.);
+                ui.spacing_mut().item_spacing.y = 3.;
+                title(ui, "数字字体");
+                small(ui, c, digits_note);
+            });
+            Frame::new()
+                .fill(c.soft)
+                .corner_radius(9)
+                .inner_margin(4)
+                .show(ui, |ui| {
+                    let count = 3usize;
+                    let gap = 3.;
+                    let cell_w = (ui.available_width() - gap * (count - 1) as f32) / count as f32;
+                    let cell_h = 52.;
+                    let (track_rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), cell_h), Sense::hover());
+                    let slide = ui.ctx().animate_value_with_time(
+                        ui.id().with("digits-slide"),
+                        p.digits.min(2) as f32,
+                        slide_time,
+                    );
+                    let thumb = Rect::from_min_size(
+                        pos2(track_rect.left() + slide * (cell_w + gap), track_rect.top()),
+                        vec2(cell_w, cell_h),
+                    );
+                    ui.painter().rect_filled(thumb, 7, c.surface);
+                    ui.painter().rect_stroke(
+                        thumb,
+                        7,
+                        (1_f32, c.accent.gamma_multiply(0.38)),
+                        StrokeKind::Inside,
+                    );
+                    for (i, name) in ["经典衬线", "现代无衬线", "等宽数字"].iter().enumerate()
+                    {
+                        let cell = Rect::from_min_size(
+                            pos2(
+                                track_rect.left() + i as f32 * (cell_w + gap),
+                                track_rect.top(),
+                            ),
+                            vec2(cell_w, cell_h),
+                        );
+                        let res =
+                            ui.interact(cell, ui.id().with(("digits-opt", i)), Sense::click());
+                        let selected = p.digits == i as u8;
+                        let hover = hover_amount(ui, &res);
+                        let painter = ui.painter();
+                        if !selected && hover > 0. {
+                            painter.rect_filled(cell, 7, c.surface.gamma_multiply(0.45 * hover));
+                        }
+                        painter.text(
+                            pos2(cell.center().x, cell.top() + 17.),
+                            Align2::CENTER_CENTER,
+                            "186",
+                            digits(i as u8, 17.),
+                            if selected { c.accent } else { c.text },
+                        );
+                        text(
+                            painter,
+                            cell.center().x,
+                            cell.bottom() - 11.,
+                            Align2::CENTER_CENTER,
+                            *name,
+                            12.,
+                            if selected { c.accent } else { c.muted },
+                        );
+                        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            p.digits = i as u8;
+                        }
+                    }
+                });
+        });
+
+        // 3. Mini theme selector with palette swatches.
+        rule(ui, c);
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(163.);
+                ui.spacing_mut().item_spacing.y = 3.;
+                title(ui, "Mini 主题");
+                small(ui, c, "可单独为小窗配色");
+            });
+            Frame::new()
+                .fill(c.soft)
+                .corner_radius(9)
+                .inner_margin(4)
+                .show(ui, |ui| {
+                    let items = ["跟随主窗口", "雾蓝", "暗夜", "暖白"];
+                    let gap = 3.;
+                    let cell_w = (ui.available_width() - gap * (items.len() - 1) as f32)
+                        / items.len() as f32;
+                    let cell_h = 34.;
+                    let (track_rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), cell_h), Sense::hover());
+                    let slide = ui.ctx().animate_value_with_time(
+                        ui.id().with("mini-theme-slide"),
+                        p.theme.min(3) as f32,
+                        slide_time,
+                    );
+                    let thumb = Rect::from_min_size(
+                        pos2(track_rect.left() + slide * (cell_w + gap), track_rect.top()),
+                        vec2(cell_w, cell_h),
+                    );
+                    ui.painter().rect_filled(thumb, 7, c.surface);
+                    ui.painter().rect_stroke(
+                        thumb,
+                        7,
+                        (1_f32, c.accent.gamma_multiply(0.38)),
+                        StrokeKind::Inside,
+                    );
+                    for (i, name) in items.iter().enumerate() {
+                        let cell = Rect::from_min_size(
+                            pos2(
+                                track_rect.left() + i as f32 * (cell_w + gap),
+                                track_rect.top(),
+                            ),
+                            vec2(cell_w, cell_h),
+                        );
+                        let res =
+                            ui.interact(cell, ui.id().with(("mini-theme-opt", i)), Sense::click());
+                        let selected = p.theme == i as u8;
+                        let hover = hover_amount(ui, &res);
+                        let painter = ui.painter();
+                        if !selected && hover > 0. {
+                            painter.rect_filled(cell, 7, c.surface.gamma_multiply(0.45 * hover));
+                        }
+                        let tone = if i == 0 { c } else { Colors::get(i as u8) };
+                        let text_col = if selected { c.accent } else { c.muted };
+                        let galley = painter.layout_no_wrap(
+                            (*name).to_owned(),
+                            FontId::proportional(13.),
+                            text_col,
+                        );
+                        let total_w = 14. + 6. + galley.size().x;
+                        let start_x = cell.center().x - total_w * 0.5;
+                        let dot_c = pos2(start_x + 6., cell.center().y);
+                        painter.circle_filled(dot_c, 5.5, tone.bg);
+                        painter.circle_stroke(dot_c, 5.5, Stroke::new(1_f32, tone.border));
+                        painter.circle_filled(dot_c, 2.8, tone.accent);
+                        text(
+                            painter,
+                            start_x + 17.,
+                            cell.center().y,
+                            Align2::LEFT_CENTER,
+                            *name,
+                            13.,
+                            text_col,
+                        );
+                        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            p.theme = i as u8;
+                        }
+                    }
+                });
+        });
+
+        // 4. Motion intensity selector with animated sliding thumb.
+        rule(ui, c);
+        ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(163.);
+                ui.spacing_mut().item_spacing.y = 3.;
+                title(ui, "动效强度");
+                small(ui, c, motion_note);
+            });
+            Frame::new()
+                .fill(c.soft)
+                .corner_radius(9)
+                .inner_margin(4)
+                .show(ui, |ui| {
+                    let items = ["关闭", "轻柔", "丰富"];
+                    let gap = 3.;
+                    let cell_w = (ui.available_width() - gap * (items.len() - 1) as f32)
+                        / items.len() as f32;
+                    let cell_h = 34.;
+                    let (track_rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), cell_h), Sense::hover());
+                    let slide = ui.ctx().animate_value_with_time(
+                        ui.id().with("motion-slide"),
+                        p.motion.min(2) as f32,
+                        slide_time,
+                    );
+                    let thumb = Rect::from_min_size(
+                        pos2(track_rect.left() + slide * (cell_w + gap), track_rect.top()),
+                        vec2(cell_w, cell_h),
+                    );
+                    ui.painter().rect_filled(thumb, 7, c.surface);
+                    ui.painter().rect_stroke(
+                        thumb,
+                        7,
+                        (1_f32, c.accent.gamma_multiply(0.38)),
+                        StrokeKind::Inside,
+                    );
+                    for (i, name) in items.iter().enumerate() {
+                        let cell = Rect::from_min_size(
+                            pos2(
+                                track_rect.left() + i as f32 * (cell_w + gap),
+                                track_rect.top(),
+                            ),
+                            vec2(cell_w, cell_h),
+                        );
+                        let res =
+                            ui.interact(cell, ui.id().with(("motion-opt", i)), Sense::click());
+                        let selected = p.motion == i as u8;
+                        let hover = hover_amount(ui, &res);
+                        let painter = ui.painter();
+                        if !selected && hover > 0. {
+                            painter.rect_filled(cell, 7, c.surface.gamma_multiply(0.45 * hover));
+                        }
+                        text(
+                            painter,
+                            cell.center().x,
+                            cell.center().y,
+                            Align2::CENTER_CENTER,
+                            *name,
+                            13.,
+                            if selected { c.accent } else { c.muted },
+                        );
+                        if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            p.motion = i as u8;
+                        }
+                    }
+                });
+        });
     }
     fn general_settings(&mut self, ui: &mut Ui) {
         let c = self.c;
@@ -1911,12 +2490,14 @@ impl App {
         rule(ui, c);
         ui.horizontal_wrapped(|ui| {
             title(ui, "界面缩放");
-            for pct in [90, 100, 110] {
-                if segment(ui, c, &format!("{pct}%"), self.scale_percent == pct) {
-                    self.scale_percent = pct;
-                    self.set_option("scale.ui", Some(&pct.to_string()));
+            segment_bar(ui, c, |ui| {
+                for pct in [90, 100, 110] {
+                    if segment(ui, c, &format!("{pct}%"), self.scale_percent == pct) {
+                        self.scale_percent = pct;
+                        self.set_option("scale.ui", Some(&pct.to_string()));
+                    }
                 }
-            }
+            });
             if (ui.ctx().zoom_factor() * 100. - self.scale_percent as f32).abs() > 1. {
                 small(ui, c, "已按窗口大小适配");
             }
@@ -1958,16 +2539,15 @@ impl App {
                 switch_row(ui, c, name, note, flag);
                 rule(ui, c);
             }
-            ui.horizontal_wrapped(|ui| {
-                small(ui, c, "Mini 主题");
-                for (i, name) in ["跟随主窗口", "雾蓝", "暗夜", "暖白"]
-                    .into_iter()
-                    .enumerate()
-                {
-                    if segment(ui, c, name, p.theme == i as u8) {
-                        p.theme = i as u8;
+            let theme_names = ["跟随主窗口", "雾蓝", "暗夜", "暖白"];
+            let current_theme = theme_names[usize::from(p.theme.min(3))];
+            ui.horizontal(|ui| {
+                small(ui, c, format!("Mini 主题  ·  {current_theme}"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if chip(ui, c, "前往外观修改  ›", false) {
+                        self.settings_page = 1;
                     }
-                }
+                });
             });
             ui.horizontal_wrapped(|ui| {
                 small(ui, c, "左键开关 Mini，右键打开菜单。拖动顶栏可移动窗口。");
@@ -2167,7 +2747,10 @@ impl App {
         };
         ui.spacing_mut().item_spacing.x = gap;
         let content = ui.available_width() - side - 2. * gap - 1.;
-        ui.horizontal_top(|ui| {
+        let viewport_h = ui.available_height();
+        let top = ui.cursor().top();
+        let mut sep_x = 0.;
+        let row = ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(side, 0.), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(side);
                 page_title(ui, "设置");
@@ -2209,11 +2792,8 @@ impl App {
                     }
                 }
             });
-            let (sep, _) = ui.allocate_exact_size(
-                vec2(1., (ui.ctx().screen_rect().height() - 120.).max(390.)),
-                Sense::hover(),
-            );
-            ui.painter().rect_filled(sep, 0, c.border);
+            let (sep, _) = ui.allocate_exact_size(vec2(1., 1.), Sense::hover());
+            sep_x = sep.center().x;
             ui.allocate_ui_with_layout(vec2(content, 0.), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(content);
                 ui.spacing_mut().item_spacing.x = 8.;
@@ -2245,6 +2825,13 @@ impl App {
                 });
             });
         });
+        let bottom = row
+            .response
+            .rect
+            .bottom()
+            .max(top + (viewport_h - 4.).max(320.));
+        ui.painter()
+            .vline(sep_x, top..=bottom, (1_f32, c.border.gamma_multiply(0.75)));
         if self.tray_options != previous {
             if !self.preview && !self.capture && self.tray_options.theme == previous.theme {
                 self.tray_options.theme =

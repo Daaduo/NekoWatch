@@ -9,14 +9,17 @@ use icons::Icons;
 use panel::{Action, Panel, Tool};
 use status::{Alerts, Health, Notice, copy_utf16};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     ptr::{null, null_mut},
     sync::atomic::Ordering::SeqCst,
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::LibraryLoader::GetModuleHandleW,
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+    },
     UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},
 };
 
@@ -25,6 +28,7 @@ const MENU: u32 = WM_APP + 42;
 const RESTORE: u32 = WM_APP + 43;
 const MINI: u32 = WM_APP + 44;
 const TEST: u32 = WM_APP + 45;
+const CLOSE_UI: u32 = WM_APP + 130;
 static CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -82,6 +86,56 @@ fn launch(home: &Paths, page: Option<usize>) {
             2,
             &format!("无法启动管理端 {e}"),
         );
+    }
+}
+fn close_ui(home: &Paths) {
+    let Ok(expected) = home.app.join("ClashNodeWatchUI.exe").canonicalize() else {
+        return;
+    };
+    unsafe extern "system" fn notify(hwnd: HWND, data: LPARAM) -> i32 {
+        let expected = unsafe { &*(data as *const PathBuf) };
+        let mut title = [0u16; 128];
+        let n = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
+        if n <= 0 {
+            return 1;
+        }
+        let text = String::from_utf16_lossy(&title[..n as usize]);
+        if text != "NekoWatch · 节点管理" && text != "ClashNodeWatch · 节点管理" {
+            return 1;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        if pid == 0 {
+            return 1;
+        }
+        let proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if proc.is_null() {
+            return 1;
+        }
+        let mut buf = [0u16; 32768];
+        let mut len = buf.len() as u32;
+        let queried = unsafe { QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len) };
+        unsafe {
+            CloseHandle(proc);
+        }
+        if queried != 0
+            && PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]))
+                .canonicalize()
+                .ok()
+                .as_ref()
+                == Some(expected)
+        {
+            unsafe {
+                PostMessageW(hwnd, CLOSE_UI, 0, 0);
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+        1
+    }
+    unsafe {
+        EnumWindows(Some(notify), (&expected as *const PathBuf) as LPARAM);
     }
 }
 pub struct Tray {
@@ -353,7 +407,13 @@ impl Tray {
                     }
                 }
             }
-            Action::Exit => ctrl.stop(),
+            Action::Exit => {
+                if let Some(p) = &mut self.panel {
+                    p.hide(false);
+                }
+                close_ui(home);
+                ctrl.stop();
+            }
             Action::Tools(t) => {
                 if let Some(p) = &mut self.panel {
                     p.hide(false);

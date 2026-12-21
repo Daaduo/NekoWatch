@@ -11,25 +11,9 @@ $http.DefaultRequestHeaders.UserAgent.ParseAdd('NekoWatch-Updater')
 $http.Timeout = [TimeSpan]::FromSeconds(45)
 $download = $env:NW_ID -ne '0'
 $api = 'https://api.github.com/repos/Daaduo/NekoWatch/releases/'
-$token = $null
 $part = $null
 $code = 10
 try {
-    if ($env:NW_PRIVATE -eq '1') {
-        # Auth is session-only. Never call a helper from the current directory or PATH.
-        $code = 11
-        $git = Get-ItemPropertyValue 'HKLM:\SOFTWARE\GitForWindows' -Name InstallPath
-        $manager = @('ucrt64','mingw64') | ForEach-Object {
-            Join-Path $git ($_ + '\bin\git-credential-manager.exe')
-        } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-        if (!$manager) { throw 'GCM' }
-        $env:GCM_INTERACTIVE = 'Never'
-        $env:GIT_TERMINAL_PROMPT = '0'
-        $login = @('protocol=https','host=github.com','username=Daaduo','') | & $manager get 2>$null
-        if ($LASTEXITCODE) { throw 'GCM' }
-        $token = ($login | Where-Object { $_.StartsWith('password=') } | Select-Object -First 1) -replace '^password=',''
-        if (!$token) { throw 'GCM' }
-    }
     $code = 12
     if ($download) {
         if ($env:NW_ID -notmatch '^[1-9][0-9]{0,19}$' -or $env:NW_HASH -notmatch '^[a-f0-9]{64}$') { throw 'asset' }
@@ -44,7 +28,6 @@ try {
         $code = 10
         $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, [Uri]$url)
         if ($hop -eq 0) {
-            if ($token) { $request.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$token) }
             if ($download) { $request.Headers.Accept.ParseAdd('application/octet-stream') }
             else { $request.Headers.Accept.ParseAdd('application/vnd.github+json') }
         }

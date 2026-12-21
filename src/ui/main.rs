@@ -144,6 +144,7 @@ fn main() {
         Box::new(|cc| {
             titlebar::install();
             let mut app = App::new(&cc.egui_ctx, home.clone(), capture, preview);
+            titlebar::set_border(app.border_color());
             if fresh {
                 app.wizard = Some(setup::Wizard::new(app.cfg.clone(), guide, &cc.egui_ctx));
             } else if !capture
@@ -225,6 +226,8 @@ struct App {
     period: usize,
     conflict: bool,
     reset_plot: bool,
+    chart_hover_at: Option<i64>,
+    matrix_hover_at: Option<i64>,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 enum Report {
@@ -337,6 +340,8 @@ impl App {
             period: 0,
             conflict: false,
             reset_plot: false,
+            chart_hover_at: None,
+            matrix_hover_at: None,
         }
     }
     fn notify(&mut self, msg: impl Into<String>, ok: bool) {
@@ -502,6 +507,8 @@ impl App {
             self.period = 0;
             self.drag = None;
             self.reset_plot = true;
+            self.chart_hover_at = None;
+            self.matrix_hover_at = None;
             self.sim = None;
             if page != 2 && self.custom.take().is_some() {
                 self.span();
@@ -534,6 +541,7 @@ impl App {
         self.dark = id == 2;
         self.c = Colors::get(id);
         self.c.apply(ctx, self.dark);
+        titlebar::set_border(self.border_color());
         ctx.request_repaint();
     }
     fn preferences(&mut self, ctx: &Context) {
@@ -560,6 +568,73 @@ impl App {
             .clamp(0.8, 1.1);
         if (ctx.zoom_factor() - zoom).abs() > 0.003 {
             ctx.set_zoom_factor(zoom);
+        }
+    }
+    fn page_dirty(&self, page: usize) -> bool {
+        match page {
+            1 => self.draft.nodes != self.cfg.nodes,
+            4 => {
+                let mut strategy = self.draft.strategy.clone();
+                strategy.retention = self.cfg.strategy.retention;
+                self.draft.monitor != self.cfg.monitor
+                    || self.draft.probe != self.cfg.probe
+                    || strategy != self.cfg.strategy
+            }
+            5 => {
+                self.draft.strategy.retention != self.cfg.strategy.retention
+                    || self.draft.log != self.cfg.log
+            }
+            _ => false,
+        }
+    }
+    fn shortcuts(&mut self, ctx: &Context) {
+        if self.capture
+            || self.wizard.is_some()
+            || self.close_draft
+            || self.confirm.is_some()
+            || ctx.wants_keyboard_input()
+        {
+            return;
+        }
+        let (page, measure, toggle_lock, save) = ctx.input_mut(|i| {
+            let page = [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+            ]
+            .iter()
+            .position(|&k| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, k)));
+            let measure = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::F5))
+                || i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::R));
+            let toggle_lock =
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::L));
+            let save = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S));
+            (page, measure, toggle_lock, save)
+        });
+        if let Some(target) = page {
+            self.screen(target);
+        } else if measure && self.connected && !self.busy {
+            self.submit(Request::Measure);
+        } else if toggle_lock
+            && self.connected
+            && !self.busy
+            && (self.state.locked || !self.state.current.is_empty())
+        {
+            self.submit(Request::Lock(!self.state.locked));
+        } else if save && self.cfg != self.draft && self.connected && !self.busy && !self.conflict {
+            let valid = toml::to_string(&self.draft)
+                .map_err(anyhow::Error::from)
+                .and_then(|v| Config::parse(&v))
+                .is_ok();
+            if valid {
+                self.confirm = Some(Request::Save {
+                    old: Box::new(self.cfg.clone()),
+                    new: Box::new(self.draft.clone()),
+                });
+            }
         }
     }
     fn draft_bar(&mut self, ctx: &Context) {
@@ -656,8 +731,11 @@ impl App {
                     }
                     let (a, res) =
                         ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-                    let p = ui.painter();
                     let on = i == self.page;
+                    res.widget_info(|| {
+                        WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), on, PAGES[i])
+                    });
+                    let p = ui.painter();
                     let color = if on { c.blue } else { c.muted };
                     let t = hover_amount(ui, &res);
                     let strength = if motion(ctx) == 0 {
@@ -686,17 +764,23 @@ impl App {
                         13.,
                         color,
                     );
-                    if matches!(i, 1 | 4 | 5) && self.draft != self.cfg {
+                    if self.page_dirty(i) {
                         p.circle_filled(a.right_top() + vec2(-7., 7.), 3., c.warn);
                     }
                     if res
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text(PAGES[i])
+                        .on_hover_text(format!("{}  (Ctrl+{})", PAGES[i], i + 1))
                         .clicked()
                     {
                         self.screen(i);
                     }
                 }
+                let x = if slim { 74. } else { 84. } - 0.5;
+                ui.painter().with_clip_rect(ctx.screen_rect()).vline(
+                    x,
+                    ctx.screen_rect().y_range(),
+                    (1_f32, c.border.gamma_multiply(0.55)),
+                );
             });
         self.titlebar(ctx);
     }
@@ -826,9 +910,8 @@ impl App {
         });
         self.notice(ui);
     }
-    fn notice(&self, ui: &mut Ui) {
-        let c = self.c;
-        let notice = if self.conflict {
+    fn notice_text(&self) -> Option<String> {
+        if self.conflict {
             Some("外部配置已变化，撤销编辑后可重新修改".to_owned())
         } else if !self.problem.is_empty() {
             Some(self.problem.clone())
@@ -843,8 +926,11 @@ impl App {
             Some(self.state.status.clone())
         } else {
             None
-        };
-        if let Some(msg) = notice {
+        }
+    }
+    fn notice(&self, ui: &mut Ui) {
+        let c = self.c;
+        if let Some(msg) = self.notice_text() {
             ui.colored_label(c.warn, msg);
         }
         ui.add_space(if ui.ctx().screen_rect().height() < 720. {
@@ -1020,16 +1106,26 @@ impl App {
             && *t >= now()
         {
             let slide = reveal(ctx, "toast", (msg, t), 0.24);
+            let lift = if matches!(self.page, 1 | 4 | 5) && self.cfg != self.draft {
+                -70.
+            } else {
+                -19.
+            };
+            let tone = if *ok { c.ok } else { c.bad };
             Area::new(Id::new("toast"))
                 .order(Order::Foreground)
-                .anchor(Align2::CENTER_BOTTOM, vec2(0., -19. + (1. - slide) * 11.))
+                .anchor(Align2::CENTER_BOTTOM, vec2(0., lift + (1. - slide) * 11.))
                 .show(ctx, |ui| {
                     Frame::new()
                         .corner_radius(8)
-                        .inner_margin(12)
-                        .fill(if *ok { rgb(0x145c52) } else { rgb(0xa73840) })
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .fill(c.surface)
+                        .stroke(Stroke::new(1_f32, tone.gamma_multiply(0.55)))
                         .show(ui, |ui| {
-                            ui.colored_label(Color32::WHITE, msg);
+                            ui.horizontal(|ui| {
+                                dot(ui, tone);
+                                ui.colored_label(c.text, msg);
+                            });
                         });
                 });
         }
@@ -1178,6 +1274,12 @@ impl eframe::App for App {
 }
 impl App {
     fn draw(&mut self, ctx: &Context) {
+        if titlebar::exiting() {
+            self.close_draft = false;
+            self.wizard = None;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
         if !self.capture && self.cfg != self.draft && ctx.input(|i| i.viewport().close_requested())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1223,8 +1325,10 @@ impl App {
                     Err(e) => self.notify(e.to_string(), false),
                 }
             }
+            self.window_border(ctx);
             return;
         }
+        self.shortcuts(ctx);
         self.sidebar(ctx);
         self.draft_bar(ctx);
         let margin = if ctx.screen_rect().width() < 1100. {
@@ -1232,26 +1336,41 @@ impl App {
         } else {
             26
         };
+        let v_margin = if self.dense || ctx.screen_rect().height() < 720. {
+            13
+        } else {
+            22
+        };
+        let spacing_y = if self.dense || ctx.screen_rect().height() < 720. {
+            8.
+        } else {
+            12.
+        };
         CentralPanel::default()
-            .frame(Frame::new().fill(self.c.bg).inner_margin(Margin::symmetric(
-                margin,
-                if self.dense || ctx.screen_rect().height() < 720. {
-                    13
-                } else {
-                    22
-                },
-            )))
+            .frame(Frame::new().fill(self.c.bg).inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: v_margin,
+                bottom: 0,
+            }))
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = if self.dense || ctx.screen_rect().height() < 720.
-                {
-                    8.
-                } else {
-                    12.
-                };
+                ui.spacing_mut().item_spacing.y = spacing_y;
                 if self.page != 0 {
-                    self.notice(ui);
+                    if self.notice_text().is_some() {
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(margin, 0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                self.notice(ui);
+                            });
+                    }
                 } else if self.tray_options.layout != 0 {
-                    self.header(ui);
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(margin, 0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            self.header(ui);
+                        });
                 }
                 if self.report != Report::Main && ctx.input(|i| i.key_pressed(Key::Escape)) {
                     self.report = Report::Main;
@@ -1268,36 +1387,69 @@ impl App {
                     ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let open = reveal(
-                            ctx,
-                            "page",
-                            (
-                                self.page,
-                                self.theme_id,
-                                self.report,
-                                self.node_detail.is_some(),
-                                self.selected.is_some(),
-                                self.settings_page,
-                                self.tray_options.layout,
-                            ),
-                            0.31,
-                        );
-                        ui.multiply_opacity(0.43 + 0.57 * open);
-                        match self.page {
-                            0 => self.overview(ui),
-                            1 => self.nodes(ui),
-                            2 => self.analytics(ui),
-                            3 => self.records(ui),
-                            4 => self.policy(ui),
-                            _ => self.settings(ui),
-                        }
-                        if self.page != 0 || self.tray_options.layout != 0 {
-                            ui.add_space(12.);
-                        }
+                        Frame::new()
+                            .inner_margin(Margin {
+                                left: margin,
+                                right: margin,
+                                top: 0,
+                                bottom: v_margin,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = spacing_y;
+                                let open = reveal(
+                                    ctx,
+                                    "page",
+                                    (
+                                        self.page,
+                                        self.theme_id,
+                                        self.report,
+                                        self.node_detail.is_some(),
+                                        self.selected.is_some(),
+                                        self.settings_page,
+                                        self.tray_options.layout,
+                                    ),
+                                    0.31,
+                                );
+                                ui.multiply_opacity(0.43 + 0.57 * open);
+                                match self.page {
+                                    0 => self.overview(ui),
+                                    1 => self.nodes(ui),
+                                    2 => self.analytics(ui),
+                                    3 => self.records(ui),
+                                    4 => self.policy(ui),
+                                    _ => self.settings(ui),
+                                }
+                            });
                     });
             });
         self.dialog(ctx);
+        self.window_border(ctx);
+    }
+    fn border_color(&self) -> Color32 {
+        if self.dark {
+            self.c.border
+        } else {
+            self.c.border.lerp_to_gamma(self.c.muted, 0.12)
+        }
+    }
+    fn window_border(&self, ctx: &Context) {
+        if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            return;
+        }
+        let col = self.border_color();
+        let radius = if titlebar::rounded() {
+            (8.0 / ctx.zoom_factor().max(0.5)).round() as u8
+        } else {
+            0
+        };
+        ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("window-border")))
+            .rect_stroke(
+                ctx.screen_rect(),
+                CornerRadius::same(radius),
+                (1_f32, col),
+                StrokeKind::Inside,
+            );
     }
 }
 fn launch(path: &Path) {

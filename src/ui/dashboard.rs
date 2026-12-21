@@ -94,9 +94,14 @@ impl App {
             0.48,
         );
         let mut order = 0;
+        let tall = self.tray_options.layout == 0;
+        let mut open_nodes = false;
         ui.horizontal(|ui| {
             title(ui, "监测节点");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !tall && chip(ui, c, "全部  ›", false) {
+                    open_nodes = true;
+                }
                 small(
                     ui,
                     c,
@@ -108,7 +113,6 @@ impl App {
                 )
             });
         });
-        let tall = self.tray_options.layout == 0;
         let compact = ui.available_height() < 250.;
         ui.spacing_mut().item_spacing.y = if compact { 1. } else { 2. };
         ui.spacing_mut().button_padding.y = 3.;
@@ -138,7 +142,7 @@ impl App {
                         },
                         tier.len()
                     );
-                    if segment(ui, c, &label, false) {
+                    if fold_header(ui, c, &label, self.folded[k]) {
                         self.folded[k] = !self.folded[k];
                     }
                     if self.folded[k] {
@@ -150,9 +154,17 @@ impl App {
                             vec2(ui.available_width(), row_height),
                             Sense::click(),
                         );
+                        let selected = self.focus.as_ref() == Some(n);
+                        res.widget_info(|| {
+                            WidgetInfo::selected(
+                                WidgetType::Button,
+                                ui.is_enabled(),
+                                active || selected,
+                                n,
+                            )
+                        });
                         let p = ui.painter();
                         let hover = hover_amount(ui, &res);
-                        let selected = self.focus.as_ref() == Some(n);
                         let bg = if active {
                             c.tint
                         } else {
@@ -192,6 +204,8 @@ impl App {
                                 Rect::from_min_max(r.min + vec2(12., 2.), pos2(r.right() - 96., y));
                             let label = if active {
                                 "在用"
+                            } else if !stale && v == Some(0) {
+                                "失败"
                             } else if col == c.warn {
                                 "偏慢"
                             } else {
@@ -217,7 +231,13 @@ impl App {
                                     Align2::LEFT_CENTER,
                                     label,
                                     12.,
-                                    if active { c.accent } else { c.warn },
+                                    if active {
+                                        c.accent
+                                    } else if v == Some(0) {
+                                        c.bad
+                                    } else {
+                                        c.warn
+                                    },
                                 );
                             }
                             label_at(
@@ -236,13 +256,7 @@ impl App {
                                 pos2(r.left() + 13., y + 3.),
                                 vec2((r.width() * 0.40).min(132.), (r.height() * 0.31).min(27.)),
                             );
-                            let ink = if col != c.text {
-                                col
-                            } else if active {
-                                c.accent
-                            } else {
-                                c.ok
-                            };
+                            let ink = if col != c.text { col } else { c.ok };
                             if row_t > 0. {
                                 spark(
                                     &p.with_clip_rect(
@@ -256,45 +270,39 @@ impl App {
                                     ink,
                                 );
                             }
-                            let tag = if stale {
-                                "上次"
-                            } else if v == Some(0) {
-                                "失败"
-                            } else if col == c.warn {
-                                "偏慢"
-                            } else if n == &self.state.recommendation {
-                                "优选"
-                            } else {
-                                "稳定"
+                            let recommended =
+                                !stale && col == c.text && n == &self.state.recommendation;
+                            let note = match self.state.quality.get(n) {
+                                Some(q) if recommended => format!("优选  {q} 分"),
+                                Some(q) => format!("{q} 分"),
+                                None if stale => "上次".to_owned(),
+                                None if recommended => "优选".to_owned(),
+                                None if col == c.text => "稳定".to_owned(),
+                                None => String::new(),
                             };
-                            let note = self
-                                .state
-                                .quality
-                                .get(n)
-                                .map_or_else(|| tag.to_owned(), |q| format!("{tag}   {q} 分"));
-                            text(
-                                p,
-                                r.right() - 12.,
-                                area.center().y,
-                                Align2::RIGHT_CENTER,
-                                note,
-                                12.5,
-                                if active { c.accent } else { c.muted },
-                            );
+                            if !note.is_empty() {
+                                text(
+                                    p,
+                                    r.right() - 12.,
+                                    area.center().y,
+                                    Align2::RIGHT_CENTER,
+                                    note,
+                                    12.5,
+                                    if recommended {
+                                        c.ok
+                                    } else if active {
+                                        c.accent
+                                    } else {
+                                        c.muted
+                                    },
+                                );
+                            }
                         } else {
-                            let spark_w = if r.width() > 245. { 61. } else { 41. };
-                            let ink = if active {
-                                c.blue
-                            } else if col != c.text {
-                                col
-                            } else if k == 0 {
-                                c.ok
-                            } else {
-                                c.accent
-                            };
+                            let spark_w = if r.width() > 260. { 56. } else { 42. };
+                            let ink = if col != c.text { col } else { c.ok };
                             let area = Rect::from_center_size(
-                                pos2(r.right() - spark_w * 0.5 - 7., y),
-                                vec2(spark_w - 4., r.height() * 0.58),
+                                pos2(r.right() - spark_w * 0.5 - 8., y),
+                                vec2(spark_w - 4., r.height() * 0.56),
                             );
                             let clip = Rect::from_min_size(
                                 area.min - vec2(2., 2.),
@@ -304,44 +312,64 @@ impl App {
                             if clip.is_positive() {
                                 spark(&p.with_clip_rect(clip), area, recent, n, ink);
                             }
+                            let val_right = r.right() - spark_w - 15.;
+                            let val_col = if active && col == c.text {
+                                c.accent
+                            } else {
+                                col
+                            };
                             label_at(
                                 p,
-                                pos2(r.right() - spark_w - 14., y),
+                                pos2(val_right, y),
                                 Align2::RIGHT_CENTER,
-                                val,
+                                &val,
                                 13.,
-                                if active && col == c.text { c.blue } else { col },
+                                val_col,
                             );
                             let status = if active {
                                 "在用"
+                            } else if !stale && v == Some(0) {
+                                "失败"
                             } else if !stale && v.is_some_and(|x| x > self.cfg.monitor.max_latency)
                             {
                                 "偏慢"
                             } else {
                                 ""
                             };
-                            text(
-                                p,
-                                r.right() - spark_w - 91.,
-                                y,
-                                Align2::RIGHT_CENTER,
-                                status,
-                                13.,
-                                if active { c.blue } else { col },
+                            let status_w = if status.is_empty() { 0. } else { 32. };
+                            let name_box = Rect::from_min_max(
+                                r.min + vec2(10., 0.),
+                                pos2((val_right - 56.).max(r.left() + 64.), r.bottom()),
                             );
-                            clipped(
-                                p,
-                                Rect::from_min_max(
-                                    r.min + vec2(10., 0.),
-                                    r.max
-                                        - vec2(
-                                            spark_w + if status.is_empty() { 90. } else { 122. },
-                                            0.,
-                                        ),
+                            let name_area = name_box.with_max_x(name_box.right() - status_w);
+                            let galley =
+                                p.layout_no_wrap(n.to_owned(), FontId::proportional(13.5), c.text);
+                            let end = name_area.left() + galley.size().x.min(name_area.width());
+                            p.with_clip_rect(name_area.intersect(p.clip_rect())).galley(
+                                pos2(
+                                    name_area.left(),
+                                    name_area.center().y - galley.size().y * 0.5,
                                 ),
-                                n,
+                                galley,
                                 c.text,
                             );
+                            if !status.is_empty() {
+                                text(
+                                    p,
+                                    end + 6.,
+                                    y,
+                                    Align2::LEFT_CENTER,
+                                    status,
+                                    11.5,
+                                    if active {
+                                        c.accent
+                                    } else if v == Some(0) {
+                                        c.bad
+                                    } else {
+                                        c.warn
+                                    },
+                                );
+                            }
                         }
                         if res
                             .clone()
@@ -358,6 +386,9 @@ impl App {
                     }
                 }
             });
+        if open_nodes {
+            self.screen(1);
+        }
     }
     fn hero(&mut self, ui: &mut Ui) {
         let c = self.c;
@@ -373,7 +404,7 @@ impl App {
             _ if stale => c.muted,
             Some(0) => c.bad,
             Some(v) if v > self.cfg.monitor.max_latency => c.warn,
-            _ => c.blue,
+            _ => c.accent,
         };
         let t = now() - 3600;
         let stats = data::stats(
@@ -381,7 +412,7 @@ impl App {
             n,
         );
         let tight = ui.ctx().screen_rect().height() < 735. || self.dense;
-        let h = if tight { 106. } else { 137. };
+        let h = if tight { 112. } else { 136. };
         let open = reveal(ui.ctx(), "instrument", (self.page, self.dark, n), 0.72);
         let change = reveal(
             ui.ctx(),
@@ -391,8 +422,8 @@ impl App {
         );
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         let p = ui.painter();
-        let center = pos2(r.left() + h * 0.61, r.center().y);
-        let radius = h * 0.47;
+        let center = pos2(r.left() + h * 0.58, r.center().y);
+        let radius = h * 0.45;
         let due = if self.capture && self.preview {
             self.state
                 .last
@@ -410,30 +441,44 @@ impl App {
         };
         let sweep = progress * open;
         let point = |v: f32, offset: f32| {
-            center + Vec2::angled((130. + 280. * v).to_radians()) * (radius - offset)
+            center + Vec2::angled((135. + 270. * v).to_radians()) * (radius - offset)
         };
-        p.circle_filled(center, radius - 1., c.surface.lerp_to_gamma(ink, 0.055));
-        for i in 0..60 {
-            let x = i as f32 / 60.;
-            let col = if x < sweep {
-                c.blue.lerp_to_gamma(c.accent, x)
-            } else {
-                c.border
-            };
-            p.line_segment([point(x, 0.), point(x + 1. / 60., 0.)], (4., col));
-            if !tight && i % 3 == 0 {
+        p.circle_filled(center, radius - 3., c.surface.lerp_to_gamma(ink, 0.045));
+        let steps = 72usize;
+        let track_pts: Vec<Pos2> = (0..=steps)
+            .map(|i| point(i as f32 / steps as f32, 0.))
+            .collect();
+        p.add(Shape::line(
+            track_pts,
+            Stroke::new(4.5_f32, c.border.gamma_multiply(0.55)),
+        ));
+        if sweep > 0.01 {
+            let active_steps = ((steps as f32 * sweep).ceil() as usize).max(2);
+            let active_pts: Vec<Pos2> = (0..=active_steps)
+                .map(|i| point(sweep * (i as f32 / active_steps as f32), 0.))
+                .collect();
+            p.add(Shape::line(active_pts, Stroke::new(4.5_f32, ink)));
+        }
+        if !tight {
+            for i in 0..=20 {
+                let x = i as f32 / 20.;
+                let tick_col = if x <= sweep {
+                    ink.gamma_multiply(0.65)
+                } else {
+                    c.border.gamma_multiply(0.7)
+                };
                 p.line_segment(
-                    [point(x, 6.), point(x, if i % 15 == 0 { 11. } else { 9. })],
-                    (1., col),
+                    [point(x, 6.), point(x, if i % 5 == 0 { 11. } else { 8.5 })],
+                    (1_f32, tick_col),
                 );
             }
         }
         if timed {
             let tip = point(sweep, 0.);
-            p.circle_filled(tip, 10., c.accent.gamma_multiply(0.1));
-            p.circle_filled(tip, 7., c.accent.gamma_multiply(0.2));
-            p.circle_filled(tip, 4., c.accent);
-            p.circle_filled(tip, 2., c.surface);
+            p.circle_filled(tip, 9., ink.gamma_multiply(0.12));
+            p.circle_filled(tip, 6., ink.gamma_multiply(0.24));
+            p.circle_filled(tip, 3.8, ink);
+            p.circle_filled(tip, 1.8, c.surface);
         }
         let value = match val {
             None => "—".to_owned(),
@@ -441,22 +486,32 @@ impl App {
             Some(v) => v.to_string(),
         };
         let sz = if value.chars().count() > 3 {
-            h * 0.196
+            h * 0.195
         } else {
-            h * 0.282
+            h * 0.275
         };
-        label_at(
-            p,
-            center + vec2(0., -2. + (1. - change) * 5.),
+        p.text(
+            center + vec2(0., -h * 0.05 + (1. - change) * 4.),
             Align2::CENTER_CENTER,
             &value,
-            sz,
+            digits(self.tray_options.digits, sz),
             ink,
         );
+        if val.is_some_and(|v| v > 0) {
+            text(
+                p,
+                center.x,
+                center.y + h * 0.16,
+                Align2::CENTER_CENTER,
+                "ms",
+                11.5,
+                c.muted,
+            );
+        }
         let caption = if self.state.paused {
             "已暂停".to_owned()
         } else if stale {
-            "上次结果".into()
+            "上次".into()
         } else if due <= 0 {
             "延迟".into()
         } else if remaining == 0 {
@@ -466,17 +521,23 @@ impl App {
         } else {
             format!("{remaining}s")
         };
+        let pill = Rect::from_center_size(
+            pos2(center.x, center.y + h * 0.38),
+            vec2((caption.chars().count() as f32 * 10. + 18.).max(38.), 18.),
+        );
+        p.rect_filled(pill, 9, c.soft);
         text(
             p,
-            center.x,
-            center.y + h * 0.38,
+            pill.center().x,
+            pill.center().y,
             Align2::CENTER_CENTER,
-            caption,
-            12.,
+            &caption,
+            11.,
             c.muted,
         );
-        let x0 = r.left() + h * 1.34;
-        let w = (r.right() - x0) / 4.;
+
+        let x0 = r.left() + h * 1.26;
+        let w = ((r.right() - x0) / 4.).max(92.);
         let percent = rate(stats.good, stats.count);
         let failed = stats.count - stats.ok;
         let status = if self.state.paused {
@@ -496,16 +557,16 @@ impl App {
         } else {
             "正常"
         };
+        let status_col = if self.state.level > 0 && ink == c.accent {
+            c.warn
+        } else if ink == c.accent && status == "正常" {
+            c.ok
+        } else {
+            ink
+        };
+        let kpi_bottom = r.bottom() - 34.;
         let metrics = [
-            (
-                "线路状态",
-                status.to_owned(),
-                if self.state.level > 0 && ink == c.blue {
-                    c.warn
-                } else {
-                    ink
-                },
-            ),
+            ("线路状态", status.to_owned(), status_col, ""),
             (
                 "近 1 小时达标",
                 percent,
@@ -516,8 +577,14 @@ impl App {
                 } else {
                     c.ok
                 },
+                "",
             ),
-            ("P95 延迟", overview::readable(stats.p95), c.text),
+            (
+                "P95 延迟",
+                overview::readable(stats.p95),
+                c.text,
+                if stats.ok > 0 { "ms" } else { "" },
+            ),
             (
                 "失败次数",
                 if stats.count == 0 {
@@ -526,63 +593,288 @@ impl App {
                     failed.to_string()
                 },
                 if failed > 0 { c.bad } else { c.text },
+                if stats.count > 0 { "次" } else { "" },
             ),
         ];
-        for (i, (label, v, col)) in metrics.iter().enumerate() {
+        for (i, (label, v, col, unit)) in metrics.iter().enumerate() {
             let x = x0 + i as f32 * w;
             if i > 0 {
-                p.vline(x - 16., r.top() + 6. ..=r.center().y + 6., (1., c.border));
+                p.vline(
+                    x - 14.,
+                    r.top() + 8. ..=kpi_bottom - 10.,
+                    (1_f32, c.border.gamma_multiply(0.6)),
+                );
             }
+            text(
+                p,
+                x,
+                r.top() + 14.,
+                Align2::LEFT_CENTER,
+                *label,
+                12.5,
+                c.muted,
+            );
+            let vy = r.top() + if tight { 44. } else { 52. };
+            if i == 0 {
+                p.circle_filled(pos2(x + 5., vy), 4.5, *col);
+                label_at(
+                    p,
+                    pos2(x + 15., vy),
+                    Align2::LEFT_CENTER,
+                    v,
+                    if tight { 19. } else { 22. },
+                    *col,
+                );
+            } else {
+                let bounds = p.text(
+                    pos2(x, vy),
+                    Align2::LEFT_CENTER,
+                    v,
+                    digits(self.tray_options.digits, if tight { 21. } else { 25. }),
+                    *col,
+                );
+                if !unit.is_empty() {
+                    text(
+                        p,
+                        bounds.right() + 5.,
+                        bounds.bottom() - 8.,
+                        Align2::LEFT_CENTER,
+                        *unit,
+                        12.5,
+                        c.muted,
+                    );
+                }
+            }
+        }
+        p.hline(
+            x0..=r.right(),
+            kpi_bottom,
+            (1_f32, c.border.gamma_multiply(0.55)),
+        );
+        let bar = Rect::from_min_max(pos2(x0, kpi_bottom + 4.), r.max);
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(bar)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                self.connection_bar(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    small(
+                        ui,
+                        c,
+                        format!(
+                            "每 {} 秒检测 · 阈值 {} ms",
+                            self.cfg.monitor.interval, self.cfg.monitor.max_latency
+                        ),
+                    );
+                });
+            },
+        );
+    }
+
+    fn classic_summary(&mut self, ui: &mut Ui) {
+        let c = self.c;
+        let n = &self.state.current;
+        let last = self
+            .state
+            .last
+            .as_ref()
+            .and_then(|r| r.values.get(n))
+            .copied();
+        let stale = self.stale();
+        let ink = match last {
+            _ if stale => c.muted,
+            Some(0) => c.bad,
+            Some(ms) if ms > self.cfg.monitor.max_latency => c.warn,
+            _ => c.accent,
+        };
+        let val = match last {
+            None => "—".to_owned(),
+            Some(0) => "失败".to_owned(),
+            Some(ms) => overview::readable(ms),
+        };
+        let start = now() - 3600;
+        let stats = data::stats(
+            &self.history[self.history.partition_point(|r| r.at < start)..],
+            n,
+        );
+        let change = reveal(
+            ui.ctx(),
+            "classic-reading",
+            (last, stale, n, self.theme_id),
+            0.28,
+        );
+        let tight = ui.ctx().screen_rect().height() < 735. || self.dense;
+        let band_h = if tight { 70. } else { 80. };
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), band_h), Sense::hover());
+        let p = ui.painter();
+        let f = self.tray_options.digits;
+
+        let status_hint = if self.state.paused {
+            ("当前延迟 · 已暂停", c.warn)
+        } else if stale {
+            ("当前延迟 · 上次采样", c.muted)
+        } else if last == Some(0) {
+            ("当前延迟 · 失败", c.bad)
+        } else if ink == c.warn {
+            ("当前延迟 · 偏慢", c.warn)
+        } else {
+            ("当前延迟 · 正常", c.ok)
+        };
+        let col0_w = (r.width() * 0.29).clamp(165., 260.);
+        let col_w = ((r.width() - col0_w) / 3.).max(100.);
+
+        p.circle_filled(pos2(r.left() + 4., r.top() + 12.), 3.5, status_hint.1);
+        text(
+            p,
+            r.left() + 14.,
+            r.top() + 12.,
+            Align2::LEFT_CENTER,
+            status_hint.0,
+            12.5,
+            c.muted,
+        );
+        let hero_sz = {
+            let base = if tight { 32. } else { 38. };
+            if val.chars().count() > 3 {
+                base * 0.72
+            } else {
+                base
+            }
+        };
+        let hero_y = r.top() + if tight { 46. } else { 52. };
+        let b = p.text(
+            pos2(r.left(), hero_y + (1. - change) * 4.),
+            Align2::LEFT_CENTER,
+            &val,
+            digits(f, hero_sz),
+            ink,
+        );
+        if last.is_some_and(|v| v > 0) {
+            text(
+                p,
+                b.right() + 6.,
+                b.bottom() - 9.,
+                Align2::LEFT_CENTER,
+                "ms",
+                13.5,
+                c.muted,
+            );
+        }
+
+        let p95 = if stats.ok == 0 {
+            "—".to_owned()
+        } else {
+            overview::readable(stats.p95)
+        };
+        let failed = stats.count - stats.ok;
+        let failures = if stats.count == 0 {
+            "—".to_owned()
+        } else {
+            failed.to_string()
+        };
+        let metrics = [
+            (
+                "近 1 小时达标",
+                rate(stats.good, stats.count),
+                "",
+                if stats.count == 0 {
+                    c.muted
+                } else if stats.good < stats.count {
+                    c.text
+                } else {
+                    c.ok
+                },
+            ),
+            (
+                "延迟 P95",
+                p95,
+                if stats.ok > 0 { "ms" } else { "" },
+                c.text,
+            ),
+            (
+                "失败次数",
+                failures,
+                if stats.count > 0 { "次" } else { "" },
+                if failed > 0 { c.bad } else { c.text },
+            ),
+        ];
+        for (i, (name, value, unit, col)) in metrics.iter().enumerate() {
+            let x = r.left() + col0_w + col_w * i as f32;
+            p.vline(
+                x - 16.,
+                r.top() + 8. ..=r.bottom() - 10.,
+                (1_f32, c.border.gamma_multiply(0.6)),
+            );
             text(
                 p,
                 x,
                 r.top() + 12.,
                 Align2::LEFT_CENTER,
-                label,
-                13.,
+                *name,
+                12.5,
                 c.muted,
             );
-            let pos = pos2(x, r.top() + if tight { 42. } else { 48. });
-            let (value, unit) = match i {
-                2 => (v.as_str(), if stats.ok > 0 { "ms" } else { "" }),
-                3 => (v.as_str(), if stats.count > 0 { "次" } else { "" }),
-                _ => (v.as_str(), ""),
-            };
             let bounds = p.text(
-                pos,
+                pos2(x, hero_y + 2.),
                 Align2::LEFT_CENTER,
                 value,
-                digits(self.tray_options.digits, if tight { 20. } else { 24. }),
+                digits(f, if tight { 22. } else { 26. }),
                 *col,
             );
-            text(
-                p,
-                bounds.right() + 5.,
-                bounds.bottom() - 9.,
-                Align2::LEFT_CENTER,
-                unit,
-                13.,
-                c.muted,
-            );
+            if !unit.is_empty() {
+                text(
+                    p,
+                    bounds.right() + 5.,
+                    bounds.bottom() - 8.,
+                    Align2::LEFT_CENTER,
+                    *unit,
+                    12.5,
+                    c.muted,
+                );
+            }
         }
-        if val.is_some_and(|v| v > 0) {
-            text(
-                p,
-                center.x,
-                center.y + h * 0.17,
-                Align2::CENTER_CENTER,
-                "ms",
-                12.,
-                c.muted,
-            );
+
+        // Countdown progress hairline separating metrics from footer status bar.
+        let line_y = r.bottom() - 1.;
+        p.hline(r.x_range(), line_y, (1_f32, c.border.gamma_multiply(0.55)));
+        let due = if self.capture && self.preview {
+            self.state.last.as_ref().map_or(0, |row| {
+                row.at.saturating_add(self.cfg.monitor.interval as i64)
+            })
+        } else {
+            self.state.due
+        };
+        if !stale && due > 0 && self.state.next_check.is_empty() {
+            let frac = interval_fraction((due - now()).max(0), self.cfg.monitor.interval);
+            if frac > 0. {
+                p.rect_filled(
+                    Rect::from_min_size(pos2(r.left(), line_y - 1.), vec2(r.width() * frac, 2.)),
+                    1,
+                    c.accent.gamma_multiply(0.78),
+                );
+            }
         }
-        let bar = Rect::from_min_max(pos2(x0, r.bottom() - 36.), r.max);
-        ui.scope_builder(
-            UiBuilder::new()
-                .max_rect(bar)
-                .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
-            |ui| self.connection_bar(ui),
-        );
+        ui.add_space(4.);
+        ui.horizontal(|ui| {
+            self.connection_bar(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let due_label = if due > 0 && !stale {
+                    format!(
+                        "{} 秒后{}",
+                        (due - now()).max(0),
+                        if self.state.next_check.is_empty() {
+                            "检测"
+                        } else {
+                            "复核"
+                        }
+                    )
+                } else {
+                    format!("每 {} 秒检测", self.cfg.monitor.interval)
+                };
+                small(ui, c, due_label);
+            });
+        });
     }
 
     fn reading(&mut self, ui: &mut Ui, compact: bool) {
@@ -709,6 +1001,26 @@ impl App {
         if !compact {
             let boundary = c.border.gamma_multiply(0.65);
             p.hline(r.x_range(), r.center().y, (1., boundary));
+            let due = if self.capture && self.preview {
+                self.state.last.as_ref().map_or(0, |row| {
+                    row.at.saturating_add(self.cfg.monitor.interval as i64)
+                })
+            } else {
+                self.state.due
+            };
+            if !stale && due > 0 && self.state.next_check.is_empty() {
+                let frac = interval_fraction((due - now()).max(0), self.cfg.monitor.interval);
+                if frac > 0. {
+                    p.rect_filled(
+                        Rect::from_min_size(
+                            pos2(r.left(), r.center().y - 1.),
+                            vec2(r.width() * frac, 2.),
+                        ),
+                        1,
+                        c.accent.gamma_multiply(0.75),
+                    );
+                }
+            }
             p.hline(r.x_range(), r.bottom(), (1., boundary));
         }
         let w = (r.width() - 2. * inset) / if compact { 4. } else { 3. };
@@ -832,14 +1144,42 @@ impl App {
                 if list.is_empty() {
                     ui.horizontal(|ui| {
                         small(ui, c, "暂无已确认的切换");
-                        if ui.link("全部记录  ›").clicked() {
-                            self.screen(3);
-                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if chip(ui, c, "全部记录  ›", false) {
+                                self.filter = 0;
+                                self.screen(3);
+                            }
+                        });
                     });
-                } else if let Some(r) = event_list(ui, c, &list, true, &self.history) {
-                    self.selected = Some(r);
-                    self.filter = 0;
-                    self.screen(3);
+                } else {
+                    let row_h = recent_height(ui);
+                    let link_w = 88.;
+                    let mut open_record = None;
+                    let mut open_all = false;
+                    ui.horizontal(|ui| {
+                        let event_w = (ui.available_width() - link_w - 8.).max(220.);
+                        ui.allocate_ui_with_layout(
+                            vec2(event_w, row_h),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(event_w);
+                                open_record = event_list(ui, c, &list, true, &self.history);
+                            },
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if chip(ui, c, "全部记录", false) {
+                                open_all = true;
+                            }
+                        });
+                    });
+                    if let Some(r) = open_record {
+                        self.selected = Some(r);
+                        self.filter = 0;
+                        self.screen(3);
+                    } else if open_all {
+                        self.filter = 0;
+                        self.screen(3);
+                    }
                 }
             });
         });
@@ -852,14 +1192,15 @@ impl App {
 
         let c = self.c;
         c.card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             if self.tray_options.layout == 1 {
-                self.reading(ui, true)
+                self.classic_summary(ui)
             } else {
                 self.hero(ui)
             }
         });
         let width = ui.available_width();
-        let side = (width * 0.306).clamp(263., 335.);
+        let side = (width * 0.33).clamp(276., 352.);
         let gap = ui.spacing().item_spacing.x;
         let main = width - side - gap;
         ui.horizontal_top(|ui| {
@@ -873,7 +1214,7 @@ impl App {
                 ui.set_width(side);
                 c.card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.set_height(h - 24.);
+                    ui.set_height((h - 24.).max(180.));
                     self.monitor_panel(ui)
                 });
             });
@@ -883,7 +1224,7 @@ impl App {
             self.timeline(ui, true)
         });
         ui.horizontal_wrapped(|ui| {
-            if segment(ui, c, self.cfg.strategy.mode.title(), false) {
+            if chip(ui, c, self.cfg.strategy.mode.title(), false) {
                 self.screen(4);
             }
             small(
@@ -918,7 +1259,7 @@ impl App {
             small(ui, c, format!("今日 {} 次切换", total));
             if brief {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if segment(ui, c, "全部记录  ›", false) {
+                    if chip(ui, c, "全部记录  ›", false) {
                         self.filter = 0;
                         self.screen(3);
                     }
@@ -1098,20 +1439,22 @@ pub fn event_list(
                 c.muted,
             );
             let (label, ink) = protection::outcome_label(history, r, c);
-            if !brief {
-                text(
-                    p,
-                    a.right() - 8.,
-                    mid,
-                    Align2::RIGHT_CENTER,
-                    "›",
-                    16.,
-                    c.accent,
-                );
-            }
             text(
                 p,
-                a.right() - if brief { 8. } else { 36. },
+                a.right() - 8.,
+                mid,
+                Align2::RIGHT_CENTER,
+                "›",
+                16.,
+                if brief {
+                    c.muted.lerp_to_gamma(c.accent, hover)
+                } else {
+                    c.accent
+                },
+            );
+            text(
+                p,
+                a.right() - if brief { 24. } else { 36. },
                 mid,
                 Align2::RIGHT_CENTER,
                 label,

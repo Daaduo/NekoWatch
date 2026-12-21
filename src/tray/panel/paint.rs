@@ -281,15 +281,11 @@ impl Sheet<'_> {
                 5 => 38,
                 _ => 25,
             };
+            let width = self.c.measure_width(&value, sz, true).min(156.);
             self.c
-                .text([20., y, 156., 64.], &value, sz, true, LEFT, col);
+                .text([20., y, 162., 64.], &value, sz, true, LEFT, col);
             self.c.text(
-                [
-                    25. + (value.len() as f32 * sz as f32 * 0.72).min(148.),
-                    y + 17.,
-                    40.,
-                    52.,
-                ],
+                [20. + width + 6., y + 17., 40., 52.],
                 "ms",
                 16,
                 false,
@@ -439,7 +435,7 @@ impl Sheet<'_> {
                     let mid = y + ROW / 2.;
 
                     self.c.text(
-                        [22., y, if self.trends { 92. } else { 194. }, ROW],
+                        [22., y, if self.trends { 134. } else { 194. }, ROW],
                         &compact(n, 23),
                         14,
                         active,
@@ -449,14 +445,12 @@ impl Sheet<'_> {
                     if self.trends && !missing {
                         let color = if faded {
                             a.muted
-                        } else if active {
-                            a.accent
                         } else if hue != a.fg {
                             hue
                         } else {
                             a.good
                         };
-                        spark(self.c, s, n, [177., mid - 12., 91., 24.], color, a.bad);
+                        spark(self.c, s, n, [202., mid - 11., 74., 22.], color, a.bad);
                     }
                     let status = if active {
                         "在用"
@@ -470,7 +464,7 @@ impl Sheet<'_> {
                         "备用"
                     };
                     self.c.text(
-                        [if self.trends { 116. } else { 215. }, y, 48., ROW],
+                        [if self.trends { 160. } else { 215. }, y, 36., ROW],
                         status,
                         12,
                         active,
@@ -484,7 +478,7 @@ impl Sheet<'_> {
                         },
                     );
                     self.c.text(
-                        [279., y, 92., ROW],
+                        [282., y, 89., ROW],
                         &value,
                         14,
                         active,
@@ -548,35 +542,41 @@ impl Sheet<'_> {
             off,
         );
         self.c.line((20., top + 86.), (372., top + 86.), 1., a.edge);
-        let main = [14., top + 97., 194., 37.];
+        let main = [14., top + 97., 148., 37.];
         let over = self.hit(main, Action::Main(None));
         self.focus(main, over);
         self.c.text(
-            [21., top + 97., 147., 37.],
+            [21., top + 97., 116., 37.],
             "打开管理界面",
             14,
             false,
             LEFT,
             if over { a.accent } else { a.fg },
         );
-        icon(self.c, 185., top + 115., G::Arrow, a.muted);
-        let palette = [217., top + 99., 95., 32.];
-        let active = self.hit(palette, Action::Appearance);
-        if active {
-            self.c.fill(palette, 8., a.tint);
+        icon(self.c, 146., top + 115., G::Arrow, a.muted);
+        let can_pause = !v.paused && s.config.as_ref().is_some_and(|c| c.monitor.enabled);
+        let quick = [172., top + 99., 96., 32.];
+        if can_pause {
+            self.key(quick, Action::Pause(true), G::Pause, "暂停", false, off);
+        } else {
+            self.key(
+                quick,
+                Action::Main(Some(3)),
+                G::History,
+                "记录",
+                false,
+                false,
+            );
         }
+        let palette = [276., top + 99., 42., 32.];
+        let active = self.hit(palette, Action::Appearance);
+        self.c
+            .fill(palette, 8., if active { a.tint } else { a.soft });
         self.focus(palette, active);
-        self.c.circle(236., top + 115., 5., a.accent);
-        self.c.text(
-            [249., top + 99., 58., 32.],
-            "外观",
-            14,
-            true,
-            LEFT,
-            a.accent,
-        );
+        self.c.circle(297., top + 115., 6.5, a.accent);
+        self.c.circle(297., top + 115., 2.5, a.card);
         self.key(
-            [321., top + 99., 51., 32.],
+            [326., top + 99., 46., 32.],
             Action::More,
             G::More,
             "",
@@ -1105,7 +1105,12 @@ impl Panel {
         };
         self.areas.clear();
         let a = Palette::theme(self.theme_id);
-        c.begin(a.edge);
+        let frame = if self.theme_id == 2 {
+            a.edge
+        } else {
+            mix(a.edge, a.muted, 0.14)
+        };
+        c.begin(frame);
         c.fill([1., 1., WIDTH - 2., height - 2.], 10., a.bg);
         c.digits = p.digits;
         c.fill([18., 45., 356., 1.], 0., a.edge);

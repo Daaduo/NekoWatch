@@ -99,10 +99,9 @@ fn select(data: &[u8], current: &str, setup: bool) -> Outcome<Option<Package>> {
 fn message(code: i32) -> &'static str {
     match code {
         0 => "升级完成，已重新启动。",
-        11 => "无法使用 Git for Windows 登录。请检查 Git Credential Manager 中的 Daaduo 账号。",
         12 => INVALID,
-        13 => "未找到稳定版，或仓库为私有。可勾选下方的 Git 登录选项重试。",
-        14 => "GitHub 拒绝访问或达到请求上限，请检查权限或稍后重试。",
+        13 => "暂未找到可安装的稳定版发布，请稍后重试或前往发布页查看。",
+        14 => "GitHub 拒绝访问或达到接口速率上限，请稍后重试。",
         15 => "无法写入更新目录，请检查空间和权限。",
         16 => "升级条件已变化或文件仍被占用，未替换程序。",
         17 => "升级失败，已恢复原程序。请检查 updates 目录。",
@@ -110,7 +109,7 @@ fn message(code: i32) -> &'static str {
         _ => "更新请求失败，请检查网络、GitHub 和 Windows PowerShell 后重试。",
     }
 }
-fn helper(home: &Paths, script: &str, pkg: Option<&Package>, private: bool) -> Outcome<Command> {
+fn helper(home: &Paths, script: &str, pkg: Option<&Package>) -> Outcome<Command> {
     let system = std::env::var_os("SystemRoot").ok_or(message(10))?;
     let mut cmd =
         Command::new(Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
@@ -127,7 +126,6 @@ fn helper(home: &Paths, script: &str, pkg: Option<&Package>, private: bool) -> O
         "PSModulePath",
         Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\Modules"),
     )
-    .env("NW_PRIVATE", if private { "1" } else { "0" })
     .env("NW_ID", "0")
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -141,8 +139,8 @@ fn helper(home: &Paths, script: &str, pkg: Option<&Package>, private: bool) -> O
     }
     Ok(cmd)
 }
-fn fetch(home: &Paths, package: Option<&Package>, private: bool) -> Outcome<Vec<u8>> {
-    let out = helper(home, FETCH, package, private)?
+fn fetch(home: &Paths, package: Option<&Package>) -> Outcome<Vec<u8>> {
+    let out = helper(home, FETCH, package)?
         .output()
         .map_err(|_| message(10))?;
     if !out.status.success() {
@@ -168,7 +166,7 @@ struct Handoff {
 impl Handoff {
     fn prepare(home: &Paths, pkg: &Package) -> Outcome<Self> {
         let (_, pid) = monitor();
-        let mut child = helper(home, APPLY, Some(pkg), false)?
+        let mut child = helper(home, APPLY, Some(pkg))?
             .env("NW_UI", std::process::id().to_string())
             .env("NW_MONITOR", pid.to_string())
             .stdin(Stdio::piped())
@@ -218,7 +216,6 @@ enum Reply {
 #[derive(Default)]
 pub(super) struct Updater {
     disabled: bool,
-    private: bool,
     setup: bool,
     status: String,
     error: bool,
@@ -265,16 +262,15 @@ impl Updater {
         self.error = false;
         let home = home.clone();
         let ctx = ctx.clone();
-        let private = self.private;
         let setup = self.setup;
         let (tx, rx) = mpsc::channel();
         self.worker = Some(rx);
         std::thread::spawn(move || {
             let result = match task {
-                Task::Check => fetch(&home, None, private)
+                Task::Check => fetch(&home, None)
                     .and_then(|raw| select(&raw, VERSION, setup))
                     .map(Reply::Checked),
-                Task::Download(pkg) => fetch(&home, Some(&pkg), private).map(|_| Reply::Downloaded),
+                Task::Download(pkg) => fetch(&home, Some(&pkg)).map(|_| Reply::Downloaded),
                 Task::Prepare(pkg) => Handoff::prepare(&home, &pkg).map(Reply::Ready),
             };
             let _ = tx.send(result);
@@ -341,7 +337,7 @@ impl Updater {
                 ui.image((logo, Vec2::splat(52.)));
                 ui.vertical(|ui| {
                     title(ui, &format!("NekoWatch {VERSION}"));
-                    small(ui, c, format!("Windows x64  ·  {edition}  ·  稳定版"));
+                    small(ui, c, format!("Windows x64  ·  {edition}  ·  GPL-3.0 开源"));
                 });
                 if busy {
                     super::style::pending(ui, c);
@@ -369,7 +365,11 @@ impl Updater {
             rule(ui, c);
             title(ui, "软件更新");
             if self.status.is_empty() {
-                small(ui, c, "点击检查更新，查看是否有新版本。");
+                small(
+                    ui,
+                    c,
+                    "点击检查更新，直接从 GitHub 公开 Releases 获取最新稳定版。",
+                );
             } else {
                 ui.colored_label(if self.error { c.warn } else { c.blue }, &self.status);
             }
@@ -390,24 +390,32 @@ impl Updater {
                     ),
                 );
             }
-            ui.add_enabled_ui(!self.disabled && !busy, |ui| {
-                rule(ui, c);
-                if switch_row(
-                    ui,
-                    c,
-                    "使用本机 Git 登录访问私有仓库",
-                    "仅本次会话访问 Daaduo 的私有仓库。",
-                    &mut self.private,
-                ) {
-                    self.status.clear();
-                    self.package = None;
-                    self.downloaded = false;
-                }
+            small(
+                ui,
+                c,
+                "仅在主动点击时访问 GitHub。下载期间监测继续，自动校验大小与 SHA-256；安装前备份原程序并请求确认。",
+            );
+            rule(ui, c);
+            title(ui, "开源与许可");
+            small(
+                ui,
+                c,
+                "NekoWatch 基于 GNU GPL-3.0-only 开源。配置、节点名单与历史记录仅保存在本机，不会上传至任何服务器。",
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.hyperlink_to("GitHub 仓库", "https://github.com/Daaduo/NekoWatch");
+                small(ui, c, "·");
+                ui.hyperlink_to(
+                    "Releases 与校验值",
+                    "https://github.com/Daaduo/NekoWatch/releases",
+                );
+                small(ui, c, "·");
+                ui.hyperlink_to("问题反馈", "https://github.com/Daaduo/NekoWatch/issues");
             });
             small(
                 ui,
                 c,
-                "仅在点击时访问 GitHub。下载期间监测继续，安装前会备份程序并请求确认。",
+                "完整许可证与第三方组件声明见程序目录中的 LICENSE.txt 与 THIRD_PARTY_NOTICES.txt。",
             );
         });
         if self.confirm
@@ -418,7 +426,7 @@ impl Updater {
                 if dialog_title(ui,c,"确认安装更新"){self.confirm=false;}
                 ui.strong(format!("NekoWatch {VERSION}  →  {}",pkg.version));
                 ui.label("将暂时关闭管理界面和托盘，升级后自动重启。配置、历史与登录启动项保留，临时暂停和锁定状态会重置。");
-                small(ui,c,"来源 GitHub · Daaduo/NekoWatch。安装包未做 Windows 代码签名。");
+                small(ui,c,"来源 GitHub 公开仓库 · Daaduo/NekoWatch。安装包未做 Windows 代码签名。");
                 rule(ui,c);ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                     if ui.add_enabled_ui(safe,|ui|button(ui,c,"确认安装并重启",true)).inner{
                         self.confirm=false;

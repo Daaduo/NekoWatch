@@ -277,20 +277,14 @@ impl SeriesCache {
 }
 fn ranges(ui: &mut Ui, c: Colors, period: &mut usize, custom: bool) -> bool {
     let mut changed = false;
-    let previous = ui.spacing().item_spacing.x;
-    ui.spacing_mut().item_spacing.x = 2.;
-    for index in 0..RANGES.len() {
-        let i = if ui.layout().main_dir == Direction::RightToLeft {
-            RANGES.len() - index - 1
-        } else {
-            index
-        };
-        if segment(ui, c, RANGES[i].0, *period == i && !custom) {
-            *period = i;
-            changed = true;
+    segment_bar(ui, c, |ui| {
+        for (i, (label, _)) in RANGES.iter().enumerate() {
+            if segment(ui, c, label, *period == i && !custom) {
+                *period = i;
+                changed = true;
+            }
         }
-    }
-    ui.spacing_mut().item_spacing.x = previous;
+    });
     changed
 }
 impl App {
@@ -350,7 +344,7 @@ impl App {
                     },
                 );
                 if !detail {
-                    if segment(ui, c, if multi { "单线" } else { "对比" }, false) {
+                    if chip(ui, c, if multi { "单线" } else { "对比" }, multi) {
                         self.compare = !self.compare;
                         self.reset_plot = true;
                         self.hidden.clear();
@@ -363,7 +357,7 @@ impl App {
                                 .truncate(),
                         )
                         .on_hover_text(&current);
-                        if segment(ui, c, "跟随当前", false) {
+                        if chip(ui, c, "跟随当前", false) {
                             self.focus = None;
                             self.reset_plot = true;
                         }
@@ -375,11 +369,11 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if detail {
-                        if segment(ui, c, "全部对比", false) {
+                        if chip(ui, c, "全部对比", false) {
                             self.hidden.clear();
                             self.reset_plot = true;
                         }
-                        if segment(ui, c, "重置视图", false) {
+                        if chip(ui, c, "重置视图", false) {
                             self.reset_plot = true;
                             self.hidden.clear();
                         }
@@ -519,7 +513,7 @@ impl App {
                 };
                 (ui.available_height() - footer - summary - 2.).max(96.)
             } else {
-                (ui.ctx().screen_rect().height() - 597.).clamp(157., 400.)
+                (ui.ctx().screen_rect().height() - 545.).clamp(178., 380.)
             };
             let reset = std::mem::take(&mut self.reset_plot);
             let rows = self.visible();
@@ -649,6 +643,18 @@ impl App {
                         .color(c.warn.gamma_multiply(0.46))
                         .allow_hover(false),
                 );
+                if detail
+                    && let Some(ts) = self.matrix_hover_at
+                    && ts >= a
+                    && ts <= b
+                {
+                    p.vline(
+                        egui_plot::VLine::new("时间游标", x(ts))
+                            .style(LineStyle::Dashed { length: 3. })
+                            .color(c.accent.gamma_multiply(0.6))
+                            .allow_hover(false),
+                    );
+                }
                 for n in &names {
                     if multi && self.hidden.contains(n) {
                         continue;
@@ -728,6 +734,23 @@ impl App {
                     c.surface.gamma_multiply(0.88 * (1. - transition)),
                 );
             }
+            let thresh_tr = &result.transform;
+            let thresh_mask = thresh_tr.frame().intersect(ui.clip_rect());
+            let thresh_y = thresh_tr.position_from_point_y(threshold);
+            if thresh_y >= thresh_mask.top() + 14. && thresh_y <= thresh_mask.bottom() - 8. {
+                let tp = ui.painter().with_clip_rect(thresh_mask);
+                let label = format!("阈值 {} ms", self.cfg.monitor.max_latency);
+                let galley = tp.layout_no_wrap(
+                    label,
+                    FontId::proportional(11.5),
+                    c.warn.gamma_multiply(0.92),
+                );
+                let sz = galley.size();
+                let pos = pos2(thresh_mask.right() - 8. - sz.x, thresh_y - 9. - sz.y * 0.5);
+                let pad = Rect::from_min_size(pos, sz).expand2(vec2(5., 2.));
+                tp.rect_filled(pad, 4, c.bg.gamma_multiply(0.9));
+                tp.galley(pos, galley, c.warn.gamma_multiply(0.92));
+            }
             if !multi {
                 let tr = &result.transform;
                 let mask = tr.frame().intersect(ui.clip_rect());
@@ -776,6 +799,7 @@ impl App {
                     }
                 }
             }
+            let chart_hover = result.inner.map(|r| r.at);
             if let Some(r) = result.inner {
                 let tr = &result.transform;
                 let p = ui
@@ -825,6 +849,7 @@ impl App {
                 });
             }
             if detail {
+                self.chart_hover_at = chart_hover;
                 return;
             }
             if self.tray_options.layout == 0 && !multi {
@@ -858,7 +883,7 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !detail {
-                        if segment(ui, c, "重置", false) {
+                        if chip(ui, c, "重置", false) {
                             self.reset_plot = true;
                             self.hidden.clear();
                         }
@@ -893,6 +918,7 @@ impl App {
             });
             let rows=self.visible();
             let mut solo=None;
+            let mut next_matrix_hover=None;
             let mut total=0;
             let mut first=None;let mut last=None;
             ui.spacing_mut().item_spacing.y=0.;
@@ -917,6 +943,14 @@ impl App {
                     let rect=Rect::from_min_size(pos2(x,y-10.),vec2((w-1.).max(1.),20.));
                     p.rect_filled(rect,1,colors[b.class()]);
                     if b.class()==4 {p.line_segment([rect.left_bottom(),rect.right_top()],(1.,c.muted));}
+                    if self.chart_hover_at.is_some_and(|t| t >= b.from && t <= b.to) {
+                        p.rect_stroke(
+                            Rect::from_min_size(pos2(x, y - 11.), vec2(w, 22.)),
+                            1,
+                            (1.5_f32, c.accent),
+                            StrokeKind::Outside,
+                        );
+                    }
                 }
                 if let (Some(f),Some(e))=(matrix.first(),matrix.last()){
                     first=Some(f.from);last=Some(e.to);
@@ -925,6 +959,7 @@ impl App {
                 if let Some(pt)=res.hover_pos(){
                     let i=((pt.x-left-l)/w).floor();
                     if i>=0. && let Some(b)=matrix.get(i as usize){
+                        next_matrix_hover = Some((b.from + b.to) / 2);
                         p.rect_stroke(Rect::from_min_size(pos2(l+left+i*w,y-11.),vec2(w,22.)),1,(1.,c.text),StrokeKind::Outside);
                         res.clone().on_hover_text(format!("{}   {} – {}\n{} 次采样    超限 {} 次    失败 {} 次\n最高响应 {}    单击此行单独查看",n,dt(b.from,"%m-%d %H:%M:%S"),dt(b.to,"%m-%d %H:%M:%S"),b.count,b.over,b.failed,b.peak.map_or("—".into(),|v|format!("{v} ms"))));
                     }else{
@@ -937,6 +972,7 @@ impl App {
             if let (Some(a),Some(b))=(first,last){
                 small(ui,c,format!("{} 至 {}   ·   共 {total} 轮   ·   {}   ·   点击行聚焦节点",dt(a,"%m-%d %H:%M"),dt(b,"%m-%d %H:%M"),if total>120{"压缩为 120 格，按每格最差结果显示"}else{"每格一轮"}));
             }else{small(ui,c,"此时段没有测量记录");}
+            self.matrix_hover_at = next_matrix_hover;
             if let Some(n)=solo{self.hidden=self.cfg.names().filter(|x|**x!=n).cloned().collect();self.reset_plot=true;}
         });
     }
@@ -1013,9 +1049,50 @@ impl App {
         } else {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("历史分析").font(font(22.)));
-                ui.add_space((ui.available_width() - 480.).max(0.));
-                self.date_query(ui);
-                self.export_button(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.export_button(ui);
+                    let custom_label = if let Some((a, b)) = self.custom {
+                        format!("{} – {}", dt(a, "%m/%d"), dt(b, "%m/%d"))
+                    } else {
+                        "自定义日期".to_owned()
+                    };
+                    let custom_text = RichText::new(custom_label).color(if self.custom.is_some() {
+                        c.accent
+                    } else {
+                        c.text
+                    });
+                    ui.menu_button(custom_text, |ui| {
+                        ui.set_min_width(305.);
+                        ui.spacing_mut().item_spacing = vec2(6., 8.);
+                        small(ui, c, "快捷选择或输入日期范围（最多 31 天）");
+                        ui.horizontal(|ui| {
+                            let today = Local::now().date_naive();
+                            for (label, days_back, span_days) in
+                                [("今天", 0, 0), ("昨天", 1, 0), ("近 7 天", 6, 6)]
+                            {
+                                if chip(ui, c, label, false) {
+                                    let d1 = today - chrono::Duration::days(days_back);
+                                    let d2 = d1 + chrono::Duration::days(span_days);
+                                    self.date1 = d1.format("%Y-%m-%d").to_string();
+                                    self.date2 = d2.format("%Y-%m-%d").to_string();
+                                    if let (Some(a), Some(b)) = (
+                                        d1.and_hms_opt(0, 0, 0)
+                                            .and_then(|v| Local.from_local_datetime(&v).earliest())
+                                            .map(|d| d.timestamp()),
+                                        d2.and_hms_opt(0, 0, 0)
+                                            .and_then(|v| Local.from_local_datetime(&v).earliest())
+                                            .map(|d| d.timestamp() + 86399),
+                                    ) {
+                                        self.custom = Some((a, b));
+                                        self.span();
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| self.date_query(ui));
+                    });
+                });
             });
             ui.horizontal_wrapped(|ui| {
                 if ranges(ui, c, &mut self.range, self.custom.is_some()) {

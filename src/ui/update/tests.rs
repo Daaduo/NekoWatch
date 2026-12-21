@@ -72,13 +72,13 @@ fn preview_and_unpacked_builds_never_start_network() {
         let home = Paths::for_app(Path::new(name));
         let mut updater = Updater::new(&home, preview);
         updater.start(&home, &ctx, Task::Check);
-        assert!(updater.worker.is_none() && !updater.private);
+        assert!(updater.worker.is_none());
     }
 }
 #[test]
 fn windows_helper_communicates_without_a_shell_profile() {
     let home = Paths::for_app(&std::env::current_dir().unwrap().join("app"));
-    let out = helper(&home, "[Console]::WriteLine('READY');exit 0", None, false)
+    let out = helper(&home, "[Console]::WriteLine('READY');exit 0", None)
         .unwrap()
         .output()
         .unwrap();
