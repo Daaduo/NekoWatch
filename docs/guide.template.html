@@ -35,12 +35,12 @@ nav a:hover:not(.active){color:var(--blue);background:transparent;font-weight:50
 </style></head>
 <body id="top"><header><div class="bar"><img width="34" height="34" src="{{BRAND_MARK}}" alt=""><b>NekoWatch</b><span>Windows x64　 /　v{{VERSION}}　 /　离线手册</span></div></header>
 <div class="layout"><nav><strong>使用说明</strong><a href="#install">01　安装与迁移</a><a href="#first">02　首次配置</a><a href="#tray">03　使用托盘</a><a href="#monitor">04　查看延迟</a><a href="#policy">05　配置切换策略</a><a href="#history">06　分析与记录</a><a href="#settings">07　登录启动</a><a href="#upgrade">08　升级与卸载</a><a href="#help">09　常见问题</a></nav>
-<main><div class="intro"><div class="eyebrow">NEKOWATCH　/　使用指南</div><h1>从选择节点到自动切换</h1><p>自动跟随 Clash Verge Rev 订阅，仅管理你确认的手动策略组。你可以指定优先节点和备用节点，后台按策略监测，OpenAI 策略组保留原来的选择。</p>
+<main><div class="intro"><div class="eyebrow">NEKOWATCH　/　使用指南</div><h1>从选择节点到自动切换</h1><p>自动跟随 Clash Verge 或 Clash Verge Rev 订阅，仅管理你确认的手动策略组。你可以指定优先节点和备用节点，后台按策略监测，OpenAI 策略组保留原来的选择。</p>
 <div class="note">从 3.2 升级请先看<a href="#legacy">旧版迁移</a>。已安装 NodeWatch 3.3 的用户请看<a href="#upgrade">覆盖升级</a>。向导与监测截图使用示例数据，单击图片可放大，按 Esc 返回。</div></div><section id="install"><div class="eyebrow">01　/　安装与迁移</div><h2>选择安装版或便携版</h2>
 <table><thead><tr><th>适用方式</th><th>如何启动</th></tr></thead><tbody>
 <tr><td>安装版</td><td>运行 <code>NekoWatch-{{VERSION}}-Setup-x64.exe</code>。首次安装默认放在 <code>%LOCALAPPDATA%\NekoWatch</code>。按需勾选桌面快捷方式和登录启动，完成后选择「启动 NekoWatch」。</td></tr>
 <tr><td>便携版</td><td>完整解压 <code>NekoWatch-{{VERSION}}-Portable-x64.zip</code> 至当前用户可写的目录，在 <code>NekoWatch\app</code> 中双击 <code>ClashNodeWatchRust.exe</code>。两个 EXE 沿用旧文件名。请将它们放在一起。</td></tr>
-</tbody></table><p>两个版本都需要 Windows x64 与 Clash Verge Rev。请先启动 Clash，选好订阅并使用规则模式。请勿同时运行两份监测后台。</p>
+</tbody></table><p>两个版本都需要 Windows x64 与 Clash Verge 或 Clash Verge Rev。请先启动 Clash，选好订阅并使用规则模式。请勿同时运行两份监测后台。</p>
 <div class="row" id="legacy"><div><h3>已有 3.2 配置和历史</h3><ol><li>关闭管理窗口，在旧版托盘右键选择「退出本次监测」。备份 <code>%LOCALAPPDATA%\ClashNodeWatch\Rust</code>。</li><li>运行安装版，选择新的可写目录。勾选「导入 3.2 配置与历史」。</li><li>如旧版有登录快捷方式，同时勾选登录启动。安装程序将核对并备份旧快捷方式，改用新版后台。</li><li>启动后核对策略和切换记录。旧目录保留，迁移不重置检测间隔。</li></ol></div><figure><img src="images/install.png" alt="图 1　安装时的可选任务。仅在检测到旧配置且新位置没有数据时提供迁移。" loading="lazy"><figcaption>图 1　安装时的可选任务。仅在检测到旧配置且新位置没有数据时提供迁移。</figcaption></figure></div>
 <div class="note">不希望接替旧版自启时，可先将旧快捷方式移出启动文件夹，再只勾选导入。迁移成功后可跳到<a href="#tray">托盘操作</a>。</div>
 <details><summary>用便携版导入 3.2 数据</summary><p>先退出并备份旧版，移出旧登录快捷方式。首次启动前，确认新目录中还没有 <code>data</code> 和 <code>logs</code>，在新 <code>app</code> 目录打开 PowerShell，执行下列命令。</p>
@@ -49,7 +49,7 @@ $p = Start-Process -FilePath '.\ClashNodeWatchRust.exe' -ArgumentList '--migrate
 if ($p.ExitCode -ne 0) { throw '导入失败，请保留旧目录，检查配置、历史库和目标位置' }</code></pre>
 <p>导入完成后程序自行退出。核对新目录里的配置、数据库和日志，再双击后台程序启动。需要登录启动时，在「设置」中重新开启。</p></details></section>
 <section id="first"><div class="eyebrow">02　/　首次配置</div><h2>用三个步骤启用监测</h2>
-<h3>第一步　识别当前订阅</h3><p>程序会读取 Clash 当前使用的本机订阅 ID 和各手动策略组中的可选节点。看到「已连接」后，核对订阅、受控策略组和当前使用的节点，再点「选择监测节点」。如果检测失败，先修复页面底部提示的问题，再点「重新检测」。</p>
+<h3>第一步　识别当前订阅</h3><p>程序会自动查找运行中的内核和配置目录，读取 Clash 当前使用的本机订阅 ID 和各手动策略组中的可选节点。看到「已连接」后，核对订阅、受控策略组和当前使用的节点，再点「选择监测节点」。如果检测失败，按页面上的提示处理，再点「重新检测」。</p>
 <figure><img src="images/connect.png" alt="图 2　示例订阅包含 8 个可选节点。实际数量以本机为准。" loading="lazy"><figcaption>图 2　示例订阅包含 8 个可选节点。实际数量以本机为准。</figcaption></figure>
 <h3>第二步　分配优先和备用节点</h3><p>使用搜索框定位节点，在每行右侧选择「优先」「备用」或「忽略」。合计选择 2 至 16 个节点，至少一个优先节点。示例将美国 1、美国 2 设为优先，美国 3、美国 4 设为备用。分组内的具体选择取决于策略。</p>
 <figure><img src="images/choose.png" alt="图 3　「使用中」是当前线路。右上角显示两组的数量。" loading="lazy"><figcaption>图 3　「使用中」是当前线路。右上角显示两组的数量。</figcaption></figure>
@@ -103,10 +103,11 @@ if ($p.ExitCode -ne 0) { throw '导入失败，请保留旧目录，检查配置
 <p>需要回退到旧版时，先保存当前数据，再恢复旧程序及升级前配置。旧版无法识别新增策略字段。</p>
 <h3>卸载</h3><p>安装版从 Windows「设置 → 应用 → 已安装的应用」卸载 NekoWatch。卸载会移除本次安装的程序、快捷方式和指向本安装的登录项，默认保留数据、日志与旧版备份。便携版请先在设置里关闭登录启动，再退出并移走程序文件。若要彻底清除数据，请先核对备份。</p></section>
 <section id="help"><div class="eyebrow">09　/　排查</div><h2>常见问题</h2>
-<details open><summary>检测不到订阅或节点</summary><p>检查 Clash Verge Rev 是否在同一 Windows 用户下运行，已选择订阅和规则模式。受控组应为手动选择组，并包含至少两个实际节点。嵌套策略组、直连和拒绝规则不能作为监测节点。</p></details>
+<details><summary>换电脑后无法连接 Clash</summary><p>即使订阅相同，两台电脑上的数据目录和控制器也可能不同。请在 Clash 中选择订阅、重启内核，再点「重新检测」。正常时可在向导中查看内核和连接方式。</p><p>如果找不到配置或有多个实例，请从 Clash 打开配置目录，确认有 <code>profiles.yaml</code> 或 <code>profiles.yml</code>。可在 Windows 的「编辑账户的环境变量」中新建用户变量 <code>NEKOWATCH_CLASH_DIR</code>，将其设为该文件夹的完整路径，退出猫哨托盘和管理端后重新启动。删除变量并重启可恢复自动查找。</p><p>管道拒绝访问时请检查两端的运行账户与权限。仅支持 HTTP 控制器的版本请将控制地址绑定至 127.0.0.1 的空闲端口并设置密钥，重启内核后再试。请勿向他人发送配置文件、密钥或订阅链接。</p></details>
+<details open><summary>检测不到订阅或节点</summary><p>检查 Clash Verge 或 Clash Verge Rev 是否在同一 Windows 用户下运行，已选择订阅和规则模式。受控组应为手动选择组，并包含至少两个实际节点。嵌套策略组、直连和拒绝规则不能作为监测节点。</p></details>
 <details><summary>看到高延迟却没换线</summary><p>核对连续异常轮数、冷却时间、锁定状态和备用节点是否达标。如果所有节点都不达标，软件会等待下一轮。当前订阅不匹配时会暂停干预。</p></details>
 <details><summary>打开管理端后仍显示后台未连接</summary><p>请确认两个 EXE 在同一个 app 文件夹，并退出其他版本的托盘后台。从该文件夹运行 ClashNodeWatchRust.exe，检查 logs 下的 monitor.log 与 error.log。</p></details>
-<details><summary>更换了订阅</summary><p>在 Clash Verge Rev 里更换订阅后，NekoWatch 会自动跟随。首次遇到新订阅时，打开管理窗口，核对受控策略组，选择 2 至 16 个实际节点并确认。切回已配置的订阅会恢复该订阅的策略、名单和历史。 可在「节点 → 订阅设置」更换受控组。切换前请先保存编辑内容。</p></details>
+<details><summary>更换了订阅</summary><p>在 Clash Verge 或 Clash Verge Rev 里更换订阅后，NekoWatch 会自动跟随。首次遇到新订阅时，打开管理窗口，核对受控策略组，选择 2 至 16 个实际节点并确认。切回已配置的订阅会恢复该订阅的策略、名单和历史。 可在「节点 → 订阅设置」更换受控组。切换前请先保存编辑内容。</p></details>
 <details><summary>移动便携版后如何恢复登录启动</summary><p>请在移动之前取消原位置的登录启动，移动完整目录，再在新位置重新勾选。其他位置已有登录项时，新副本不会直接覆盖它。</p></details>
 </section><footer>NekoWatch {{VERSION}}　·　Windows 安装程序使用 Inno Setup 构建　·　<a href="#top">回到顶部 ↑</a></footer>
 </main></div><dialog id="zoom"><img alt="放大的界面截图"><button type="button">关闭　Esc</button></dialog>

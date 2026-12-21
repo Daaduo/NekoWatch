@@ -427,7 +427,12 @@ impl App {
                             }
                         }
                     } else {
-                        self.problem = "配置无法读取，请在系统设置中检查运行配置".into();
+                        self.problem =
+                            if self.state.profile.is_empty() && !self.state.status.is_empty() {
+                                self.state.status.clone()
+                            } else {
+                                "配置无法读取，请在系统设置中检查运行配置".into()
+                            };
                     }
                 }
                 Update::Problem(msg) => {

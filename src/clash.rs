@@ -9,8 +9,9 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{BufRead, BufReader},
+    net::SocketAddr,
     os::windows::io::AsRawHandle,
-    path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -18,37 +19,30 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
-use windows_sys::Win32::{
-    Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
-    System::{Diagnostics::ToolHelp::*, Pipes::GetNamedPipeServerProcessId},
-};
-
-fn verge_dir() -> Result<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("APPDATA").context("未找到应用数据目录")?)
-        .join("io.github.clash-verge-rev.clash-verge-rev");
-    Ok(dir)
-}
+use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+mod discovery;
+mod windows;
+use discovery::{Location, Settings, locate, loopback, pipe_options};
 
 pub fn current_profile() -> Result<String> {
-    let id = value("profiles.yaml", "current:")?;
-    ensure!(
-        crate::config::valid_id(&id) && id != crate::config::PROFILE_PLACEHOLDER,
-        "等待 Clash 选择订阅"
-    );
-    Ok(id)
+    locate(false)?.profile()
 }
 
 // Only read a short display label, never the subscription URL or options.
 pub fn profile_name(id: &str) -> String {
     let name = || -> Option<String> {
-        let file = File::open(verge_dir().ok()?.join("profiles.yaml")).ok()?;
-        let mut matched = false;
+        let file = File::open(locate(false).ok()?.profiles).ok()?;
+        let mut matched = None;
         for line in BufReader::new(file).lines() {
             let line = line.ok()?;
-            let clean = |s: &str| s.trim().trim_matches(['\'', '"']).to_string();
+            let indent = line.len() - line.trim_start().len();
+            let line = line.trim_start();
+            let clean = |s: &str| discovery::scalar(s.trim()).unwrap_or_default();
             if let Some(uid) = line.strip_prefix("- uid:") {
-                matched = clean(uid) == id;
-            } else if matched && let Some(label) = line.strip_prefix("  name:") {
+                matched = (clean(uid) == id).then_some(indent + 2);
+            } else if matched == Some(indent)
+                && let Some(label) = line.strip_prefix("name:")
+            {
                 let label = clean(label);
                 if !label.is_empty()
                     && !label.contains("://")
@@ -75,37 +69,6 @@ pub fn profile_name(id: &str) -> String {
         )
     })
 }
-fn value(file: &str, key: &str) -> Result<String> {
-    let dir = verge_dir()?;
-    for line in BufReader::new(File::open(dir.join(file)).context("等待读取 Clash 配置")?).lines()
-    {
-        let line = line?;
-        if let Some(v) = line.trim_start_matches('\u{feff}').strip_prefix(key) {
-            return Ok(v.trim().trim_matches(['\'', '"']).to_string());
-        }
-    }
-    bail!("未找到 Clash 配置项 {key}")
-}
-
-fn pipe_options(key: &str) -> Result<Vec<String>> {
-    let prefix = r"\\.\pipe\verge-mihomo-";
-    let suffix = key.strip_prefix(prefix).context("无法识别本机管道")?;
-    let hash = suffix
-        .strip_prefix("sidecar-release-")
-        .or_else(|| suffix.strip_prefix("production-"))
-        .context("本机管道类型已变化")?;
-    ensure!(
-        hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
-        "管道名称已变化"
-    );
-    let primary = format!("{prefix}production-{hash}");
-    let mut result = vec![primary];
-    if key != result[0] {
-        result.push(key.into());
-    }
-    Ok(result)
-}
-
 // Mihomo only has a small number of listening instances ready at a time.
 // Retry the open, never a partially written request or a selection change.
 async fn when_ready<T>(mut open: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
@@ -128,46 +91,49 @@ fn server_pid(pipe: &NamedPipeClient) -> Result<u32> {
     // SAFETY: the borrowed pipe handle and the output DWORD live for the call.
     ensure!(
         unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } != 0,
-        "无法确认管道服务进程"
+        "无法确认管道服务进程，请重启 Clash 内核后重新检测"
     );
     Ok(pid)
 }
 
-fn is_mihomo(pid: u32) -> bool {
-    // Toolhelp can read names even when the core runs as a Windows service.
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let mut item = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut found = false;
-        let mut more = Process32FirstW(snap, &mut item);
-        while more != 0 {
-            if item.th32ProcessID == pid {
-                let end = item
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(item.szExeFile.len());
-                found = String::from_utf16_lossy(&item.szExeFile[..end])
-                    .eq_ignore_ascii_case("verge-mihomo.exe");
-                break;
-            }
-            more = Process32NextW(snap, &mut item);
-        }
-        CloseHandle(snap);
-        found
-    }
+#[derive(Clone)]
+enum Endpoint {
+    Pipe(String),
+    Http(SocketAddr),
 }
-
 #[derive(Clone)]
 pub struct Api {
-    pipe: String,
+    endpoint: Endpoint,
     pid: u32,
+    kernel: String,
+    location: Location,
+    settings: Arc<Settings>,
+}
+
+async fn tcp(addr: SocketAddr) -> Result<(tokio::net::TcpStream, u32)> {
+    let stream = timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
+        .await
+        .context("本机控制器连接超时，请检查 Clash 内核运行状态和控制端口")?
+        .context("无法连接本机控制端口，请确认 Clash 内核已启动并启用外部控制器")?;
+    let client = stream.local_addr()?;
+    let pid = windows::tcp_owner(addr, client)
+        .context("无法核实本机控制端口所属进程，已停止连接，请重启 Clash 内核")?;
+    Ok((stream, pid))
+}
+
+fn pipe_error(e: &std::io::Error) -> anyhow::Error {
+    match e.raw_os_error() {
+        Some(5) => anyhow!("控制管道拒绝访问，请检查两端是否以同一账户和权限运行"),
+        Some(231) => anyhow!("内核控制管道正忙，请稍后重试或重启内核"),
+        Some(2 | 3) if !windows::processes().iter().any(|(_, n)| windows::core(n)) => anyhow!(
+            "已找到订阅，未发现受支持的 Clash 内核。请在客户端启动 Mihomo 或切换到稳定版内核"
+        ),
+        Some(2 | 3) => anyhow!("内核正在运行，但配置中的控制管道不存在。请重新应用订阅并重启内核"),
+        _ => anyhow!(
+            "连接控制管道失败（Windows {}），请重启 Clash 并重新检测",
+            e.raw_os_error().unwrap_or_default()
+        ),
+    }
 }
 
 #[derive(Deserialize)]
@@ -200,6 +166,7 @@ pub struct State {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Discovery {
+    pub controller: String,
     pub profile: String,
     pub label: String,
     pub groups: Vec<Selector>,
@@ -294,24 +261,52 @@ fn selectors(list: &Listing) -> Vec<Selector> {
 
 pub async fn discover() -> Result<Discovery> {
     let mut cfg = crate::config::defaults();
-    cfg.clash.profile = current_profile()?;
-    ensure!(!cfg.needs_profile(), "请先在 Clash Verge Rev 中选择订阅");
+    cfg.clash.profile = locate(true)?.profile()?;
     Config::parse(&toml::to_string(&cfg)?)?;
     let api = Api::connect(&cfg).await?;
     ensure!(
-        api.get::<Mode>("/configs").await?.mode == "rule",
+        api.get::<Mode>("/configs")
+            .await?
+            .mode
+            .eq_ignore_ascii_case("rule"),
         "请将 Clash 切换到规则模式，再重新检测"
     );
     let list: Listing = api.get("/proxies").await?;
     let groups = selectors(&list);
-    let first = groups
-        .first()
-        .context("需要至少一个包含两个实际节点的手动选择组")?;
+    let first = groups.first().context(
+        "已连接内核，但没有可监测的策略组。请选择含至少两个实际节点的手动选择组，或切换订阅",
+    )?;
+    #[derive(Deserialize)]
+    struct Version {
+        version: String,
+    }
+    // Some older controllers do not implement /version.
+    let version = timeout(Duration::from_millis(600), api.get::<Version>("/version"))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|v| v.version)
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 40
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-+_".contains(&b))
+        })
+        .map(|v| format!(" {v}"))
+        .unwrap_or_default();
     ensure!(
-        current_profile()? == cfg.clash.profile,
-        "订阅已切换，请重新检测"
+        api.still_current(&cfg.clash.profile),
+        "内核配置或订阅已切换，请重新检测"
     );
     Ok(Discovery {
+        controller: format!(
+            "{}{version} · {}",
+            api.kernel.trim_end_matches(".exe"),
+            match api.endpoint {
+                Endpoint::Pipe(_) => "本机管道",
+                Endpoint::Http(_) => "本机 HTTP",
+            }
+        ),
         label: profile_name(&cfg.clash.profile),
         profile: cfg.clash.profile,
         group: first.name.clone(),
@@ -380,6 +375,7 @@ impl std::error::Error for Cancelled {}
 
 async fn exchange<T>(
     pipe: T,
+    secret: &str,
     path: &str,
     data: Option<Vec<u8>>,
     allowed: impl Fn() -> bool,
@@ -397,13 +393,20 @@ where
         }
     }
     let _driver = Driver(task);
-    let req = Request::builder()
+    let mut req = Request::builder()
         .uri(path)
         .method(if data.is_some() { "PUT" } else { "GET" })
         .header("Host", "localhost")
         .header("Connection", "close")
         .header("Content-Type", "application/json")
         .body(Full::new(Bytes::from(data.unwrap_or_default())))?;
+    if !secret.is_empty() {
+        let mut value = hyper::header::HeaderValue::from_str(&format!("Bearer {secret}"))
+            .context("控制器密钥格式无效，请在 Clash 设置中重新生成")?;
+        value.set_sensitive(true);
+        req.headers_mut()
+            .insert(hyper::header::AUTHORIZATION, value);
+    }
     // Last check after connecting and handshaking. Once dispatched, always read back.
     ensure!(allowed(), Cancelled);
     let res = tx.send_request(req).await?;
@@ -411,27 +414,75 @@ where
     let body = Limited::new(res.into_body(), 4 * 1024 * 1024)
         .collect()
         .await
-        .map_err(|_| anyhow!("管道响应超限或不完整"))?
+        .map_err(|_| anyhow!("内核响应超限或不完整，请检查订阅规模并重启内核"))?
         .to_bytes();
     Ok((code, body))
 }
 
 impl Api {
     pub async fn connect(cfg: &Config) -> Result<Self> {
+        let location = locate(false)?;
         ensure!(
-            current_profile()? == cfg.clash.profile,
+            location.profile()? == cfg.clash.profile,
             "当前订阅已更改，暂停干预"
         );
-        for pipe in pipe_options(&value("clash-verge.yaml", "external-controller-pipe:")?)? {
-            let Ok(client) = when_ready(|| ClientOptions::new().open(&pipe)).await else {
-                continue;
-            };
-            let pid = server_pid(&client)?;
-            ensure!(is_mihomo(pid), "控制管道进程不匹配");
-            drop(client);
-            return Ok(Self { pipe, pid });
+        let settings = Arc::new(location.settings()?);
+        let bind = |endpoint, pid| -> Result<Self> {
+            let kernel = windows::core_name(pid).context(
+                "控制接口由未识别的进程占用，已拒绝连接。请检查端口冲突或使用 Clash 自带内核",
+            )?;
+            ensure!(
+                location.pid.is_none_or(|expected| expected == pid),
+                "控制接口与当前内核进程不一致，请关闭多余实例后重新检测"
+            );
+            Ok(Self {
+                endpoint,
+                pid,
+                kernel,
+                location: location.clone(),
+                settings: settings.clone(),
+            })
+        };
+        let mut failure = None;
+        if !settings.pipe.is_empty() {
+            match pipe_options(&settings.pipe) {
+                Ok(options) => {
+                    for pipe in options {
+                        match when_ready(|| ClientOptions::new().open(&pipe)).await {
+                            Ok(client) => return bind(Endpoint::Pipe(pipe), server_pid(&client)?),
+                            Err(e) if matches!(e.raw_os_error(), Some(2 | 3)) => {
+                                failure = Some(pipe_error(&e))
+                            }
+                            Err(e) => return Err(pipe_error(&e)),
+                        }
+                    }
+                }
+                Err(e) => failure = Some(e),
+            }
         }
-        bail!("等待 Clash Verge 启动或恢复连接")
+        if !settings.http.is_empty() {
+            let addr = match loopback(&settings.http) {
+                Ok(addr) => addr,
+                Err(e) => return Err(failure.unwrap_or(e)),
+            };
+            let (_, pid) = tcp(addr).await?;
+            return bind(Endpoint::Http(addr), pid);
+        }
+        Err(failure.unwrap_or_else(|| {
+            anyhow!(
+                "配置中没有可用的控制接口。请在 Clash 启用本机控制管道或仅绑定回环地址的外部控制器"
+            )
+        }))
+    }
+
+    fn still_current(&self, profile: &str) -> bool {
+        locate(true).is_ok_and(|loc| {
+            loc == self.location
+                && loc.profile().is_ok_and(|id| id == profile)
+                && loc
+                    .settings()
+                    .is_ok_and(|settings| settings == *self.settings)
+        })
     }
 
     async fn call(
@@ -442,19 +493,48 @@ impl Api {
         allowed: impl Fn() -> bool,
     ) -> Result<(StatusCode, Bytes)> {
         timeout(Duration::from_millis(ms), async {
-            let pipe = when_ready(|| ClientOptions::new().open(&self.pipe))
-                .await
-                .context("连接本机管道失败")?;
-            ensure!(server_pid(&pipe)? == self.pid, "内核已重启，本轮取消");
-            exchange(pipe, path, body, allowed).await
+            match &self.endpoint {
+                Endpoint::Pipe(name) => {
+                    let pipe = when_ready(|| ClientOptions::new().open(name))
+                        .await
+                        .map_err(|e| pipe_error(&e))?;
+                    ensure!(
+                        server_pid(&pipe)? == self.pid,
+                        "内核已重启，本轮取消，请重新检测"
+                    );
+                    exchange(pipe, "", path, body, allowed).await
+                }
+                Endpoint::Http(addr) => {
+                    let (stream, pid) = tcp(*addr).await?;
+                    ensure!(
+                        pid == self.pid,
+                        "控制端口所属进程变化，本轮取消，请重新检测"
+                    );
+                    exchange(stream, &self.settings.secret, path, body, allowed).await
+                }
+            }
         })
         .await
-        .context("本机管道请求超时")?
+        .context("内核响应超时，请重启 Clash 内核后重新检测")?
     }
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let (status, body) = self.call(path, None, 3000, || true).await?;
-        ensure!(status.is_success(), "读取内核状态失败 HTTP {status}");
-        Ok(serde_json::from_slice(&body)?)
+        let (status, body) = self.call(path, None, 3000, || true).await.map_err(|e| {
+            if e.is::<hyper::Error>() {
+                anyhow!("控制接口未正常响应，请检查内核类型和控制器设置")
+            } else {
+                e
+            }
+        })?;
+        ensure!(
+            !matches!(status.as_u16(), 401 | 403),
+            "控制器拒绝认证，请在 Clash 检查控制密钥并重启内核，猫哨会自动重读"
+        );
+        ensure!(
+            status.is_success(),
+            "读取内核状态失败 HTTP {status}，请检查内核是否支持 Clash 控制接口"
+        );
+        serde_json::from_slice(&body)
+            .context("内核返回的状态格式不兼容，请切换到 Mihomo 稳定版后重新检测")
     }
     pub async fn nodes(&self, cfg: &Config) -> Result<Vec<String>> {
         ensure!(
@@ -469,7 +549,10 @@ impl Api {
             "订阅已变化，暂停干预"
         );
         ensure!(
-            self.get::<Mode>("/configs").await?.mode == "rule",
+            self.get::<Mode>("/configs")
+                .await?
+                .mode
+                .eq_ignore_ascii_case("rule"),
             "等待切回规则模式"
         );
         let state = group(self.get("/proxies").await?, cfg)?;
@@ -544,7 +627,7 @@ impl Api {
         let body = serde_json::to_vec(&serde_json::json!({"name":target}))?;
         let (status, _) = self
             .call(&path, Some(body), 3500, || {
-                allowed() && current_profile().is_ok_and(|id| id == cfg.clash.profile)
+                allowed() && self.still_current(&cfg.clash.profile) && allowed()
             })
             .await
             .context("写入结果未知，等待下轮回读")?;
@@ -693,7 +776,7 @@ mod tests {
             .await
             .unwrap();
         });
-        let (code, out) = exchange(a, &path, Some(body), || true).await.unwrap();
+        let (code, out) = exchange(a, "", &path, Some(body), || true).await.unwrap();
         assert_eq!(code, StatusCode::OK);
         assert_eq!(out, "{}");
         task.await.unwrap();
@@ -704,7 +787,7 @@ mod tests {
 async fn cancelled_switch_writes_no_bytes() {
     use tokio::io::AsyncReadExt;
     let (client, mut controller) = tokio::io::duplex(1024);
-    let e = exchange(client, "/fixture", Some(vec![]), || false)
+    let e = exchange(client, "", "/fixture", Some(vec![]), || false)
         .await
         .unwrap_err();
     assert!(e.is::<Cancelled>());

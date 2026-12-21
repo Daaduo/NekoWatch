@@ -56,7 +56,8 @@ fn start(home: &Paths) -> Result<()> {
             .build()?
             .block_on(clash::discover())?;
         println!(
-            "Detected {} eligible nodes. Active is selectable: {}",
+            "{} · Detected {} eligible nodes. Active is selectable: {}",
+            d.controller,
             d.nodes.len(),
             d.nodes.contains(&d.current)
         );

@@ -627,6 +627,10 @@ async fn follows_active_subscription_and_rejects_stale_actions() {
         fs::create_dir(&root).unwrap();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .env("APPDATA", &root)
+            .env(
+                "NEKOWATCH_CLASH_DIR",
+                root.join("io.github.clash-verge-rev.clash-verge-rev"),
+            )
             .env("NEKO_FOLLOW_TEST", &root)
             .args([
                 "--exact",

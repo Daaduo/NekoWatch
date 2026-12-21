@@ -1,6 +1,6 @@
 # <img src="assets/brand/app/NekoWatch-64.png" width="40" alt=""> NekoWatch
 
-**Windows 上的 Clash Verge Rev 节点监测小工具。** 选好常用节点后，NekoWatch 在托盘里定时测速。当前节点连续异常时，它会在你选定的名单里寻找可用线路。
+**Windows 上的 Clash Verge / Verge Rev 节点监测小工具。** 选好常用节点后，NekoWatch 在托盘里定时测速。当前节点连续异常时，它会在你选定的名单里寻找可用线路。
 
 [图文使用说明](docs/USAGE.md) · [从源码构建](CONTRIBUTING.md) · [版本记录](CHANGELOG.md) · [GPL-3.0-only](LICENSE)
 
@@ -25,9 +25,9 @@
 
 ## 开始使用
 
-需要 Windows x64 和正在运行的 Clash Verge Rev。请先选好订阅，启用规则模式，确认有包含至少两个实际代理节点的手动选择组。
+需要 Windows x64 和正在运行的 Clash Verge 或 Clash Verge Rev。请先选好订阅，启用规则模式，确认有包含至少两个实际代理节点的手动选择组。
 
-1. 有安装包时运行 `NekoWatch-3.7.0-Setup-x64.exe`。使用便携版时完整解压 ZIP，再运行 `NekoWatch\app\ClashNodeWatchRust.exe`。只有源码时请按[开发说明](CONTRIBUTING.md)构建。
+1. 有安装包时运行 `NekoWatch-3.7.1-Setup-x64.exe`。使用便携版时完整解压 ZIP，再运行 `NekoWatch\app\ClashNodeWatchRust.exe`。只有源码时请按[开发说明](CONTRIBUTING.md)构建。
 2. 在 Clash Verge Rev 里更换订阅后，NekoWatch 会自动跟随。首次遇到新订阅时，打开管理窗口，核对受控策略组，选择 2 至 16 个实际节点并确认。切回已配置的订阅会恢复该订阅的策略、名单和历史。 可在「节点 → 订阅设置」重新选择策略组。
 3. 确认检测间隔、延迟阈值和连续异常次数，点「确认并启用」。以后从托盘进入管理界面。关闭管理窗口后，后台继续运行。
 
@@ -49,7 +49,7 @@
 
 ## 控制范围和隐私
 
-- NekoWatch 是独立的第三方工具，通过本机命名管道与 Mihomo 通信，仅修改当前订阅已确认的手动选择组。OpenAI 等其他策略组保持原选择。如果某组本身引用受控组，其实际出口会随之变化。
+- NekoWatch 是独立的第三方工具，优先通过本机命名管道与内核通信，也支持配置中明确启用的本机回环 HTTP 控制器，仅修改当前订阅已确认的手动选择组。OpenAI 等其他策略组保持原选择。如果某组本身引用受控组，其实际出口会随之变化。
 - 测速会通过候选节点请求配置的 HTTPS 地址，默认使用 Cloudflare 的 204 地址。全部失败时使用备用地址复核。测速会产生网络流量。
 - 当前用户的配置、订阅标识、历史库和日志保存在本机。反馈问题时请使用示例数据，遮盖订阅信息、节点名称和本地路径。仓库截图使用演示数据。
 

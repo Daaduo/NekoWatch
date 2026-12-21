@@ -112,6 +112,7 @@ impl Wizard {
         };
         if demo {
             w.init(Discovery {
+                controller: "示例内核".into(),
                 profile: "sample".into(),
                 label: "示例订阅".into(),
                 group: "节点选择".into(),
@@ -327,7 +328,7 @@ impl Wizard {
                     .inner_margin(Margin::symmetric(26, 14)),
             )
             .show(ctx, |ui| {
-                if !self.error.is_empty() {
+                if !self.error.is_empty() && (self.step != 0 || self.data.is_some()) {
                     ui.colored_label(c.bad, &self.error);
                 } else if self.step == 1 {
                     if let Some(d) = &self.data {
@@ -343,7 +344,7 @@ impl Wizard {
                         if self.step == 2 {
                             "确认后将重新核对订阅和节点，再开始监测。"
                         } else {
-                            "仅连接本机 Clash Verge Rev，不保存订阅链接。"
+                            "仅连接本机 Clash，不保存订阅链接。"
                         },
                     );
                 }
@@ -458,15 +459,16 @@ impl Wizard {
                             if self.job.is_some() {
                                 "正在连接…"
                             } else if self.data.is_some() {
-                                "已连接 Clash Verge Rev"
+                                "已连接 Clash"
                             } else {
-                                "暂时无法连接"
+                                "检测未通过"
                             },
                         );
                     });
                 });
             ui.add_space(14.);
             if let Some(d) = &self.data {
+                line(ui, c, "内核连接", &d.controller);
                 line(ui, c, "当前订阅", &d.label);
                 let mut group = d.group.clone();
                 ui.horizontal(|ui| {
@@ -502,11 +504,19 @@ impl Wizard {
                         "当前选项不是可监测的实际节点。请在 Clash 的这个组中选中一个名单内节点。",
                     );
                 }
+            } else if !self.error.is_empty() {
+                ui.colored_label(c.bad, &self.error);
+                ui.add_space(12.);
+                if self.error.contains("NEKOWATCH_CLASH_DIR") {
+                    small(ui, c, "在 Windows 用户环境变量中将 NEKOWATCH_CLASH_DIR 设为含订阅索引的文件夹路径，退出托盘后重新启动。");
+                } else {
+                    small(ui, c, "处理后点击「重新检测」。");
+                }
             } else {
                 for (num, name, hint) in [
                     (
                         "01",
-                        "启动 Clash Verge Rev",
+                        "启动 Clash Verge 或 Rev",
                         "保持本机客户端运行并选择订阅。",
                     ),
                     ("02", "确认使用规则模式", "请先在 Clash 中切换到规则模式。"),
@@ -751,6 +761,7 @@ mod tests {
         c.clash.profile = "fixture".into();
         c.monitor.enabled = true;
         let mut f = Discovery {
+            controller: "示例内核".into(),
             profile: c.clash.profile.clone(),
             label: "测试订阅".into(),
             group: c.clash.group.clone(),
@@ -783,6 +794,7 @@ mod tests {
         c.clash.profile = "example_user".into();
         c.monitor.enabled = true;
         let f = Discovery {
+            controller: "示例内核".into(),
             profile: c.clash.profile.clone(),
             label: "测试订阅".into(),
             group: c.clash.group.clone(),
@@ -808,6 +820,7 @@ mod tests {
         let mut w = Wizard::new(config::defaults(), true, &ctx);
         w.demo = false;
         let mut d = Discovery {
+            controller: "示例内核".into(),
             profile: "caseid".into(),
             label: "第二份".into(),
             group: "🚀节点选择".into(),
