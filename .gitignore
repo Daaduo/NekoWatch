@@ -67,3 +67,7 @@ credentials.toml
 .env.*
 !.env.example
 *.zip
+# Local design notes and capture scratch
+DESIGN_REVIEW.md
+NekoWatch-Design.html
+screenshots/

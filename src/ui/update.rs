@@ -364,7 +364,13 @@ impl Updater {
             });
             rule(ui, c);
             title(ui, "软件更新");
-            if self.status.is_empty() {
+            if self.disabled {
+                small(
+                    ui,
+                    c,
+                    "当前为开发构建或离线预览模式，仅安装版与便携版（app 目录）支持在线更新。",
+                );
+            } else if self.status.is_empty() {
                 small(
                     ui,
                     c,
